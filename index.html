@@ -1,0 +1,1801 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sopwith - Web Remake</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #000; }
+    body { display: flex; align-items: center; justify-content: center; overflow: hidden; font-family: sans-serif; }
+    #stage { position: relative; width: min(96vw, calc(96vh * 3 / 2)); aspect-ratio: 3 / 2; background: #000; }
+    canvas { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
+    #ui {
+      position: absolute; left: 0; right: 0; bottom: 0; pointer-events: none; color: #fff;
+      display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center;
+      padding: 4px 8px; background: rgba(0,0,0,0.72); font: 12px/1.3 sans-serif;
+    }
+    .hud b { color: #0ff; font-weight: 700; }
+    .gauge { display: inline-block; width: 72px; height: 8px; background: #111; border: 1px solid #6cf; vertical-align: middle; }
+    .gauge > div { height: 100%; width: 0; background: #3f3; }
+    #bombGauge { background: #f80; }
+    #msg { color: #ff6; font-weight: 700; }
+    #controls { flex-basis: 100%; color: #bbb; font-size: 11px; }
+  </style>
+</head>
+<body>
+  <div id="stage">
+  <canvas id="c"></canvas>
+  <div id="ui">
+    <div class="hud"><b>SOPWITH</b> Score <span id="score">0</span></div>
+    <div class="hud">Fuel <span id="fuel">9000</span>
+      <div class="gauge"><div id="fuelGauge"></div></div>
+    </div>
+    <div class="hud">Bombs <span id="bombs">5</span>
+      <div class="gauge"><div id="bombGauge"></div></div>
+    </div>
+    <div class="hud">Rounds <span id="rounds">200</span></div>
+    <div class="hud">Thr <span id="thr">0</span></div>
+    <div class="hud">Planes <span id="planes">5</span></div>
+    <div class="hud">Lvl <span id="level">1</span></div>
+    <div class="hud" id="snd">SND</div>
+    <div class="hud" id="msg"></div>
+    <div id="controls">, / elevator   X/Z throttle   Space gun   B bomb   H fly home   . flip   P pause   S sound   Esc bail   Enter restart</div>
+  </div>
+  </div>
+  <script>
+    // ============ CORE GAME STATE ============
+    const CANVAS_W = 300;
+    const CANVAS_H = 200;
+    const MAP_W = 3000;
+    const MAP_H = 200;
+
+    // Chunk 2-4: enemy planes + AI, ground return fire, oxen, birds,
+    // levels (win condition, gamenum++, speed scaling), WebAudio sound
+
+    // Verified constants from original source
+    const MIN_SPEED = 4;
+    const MAX_SPEED = 8;
+    const MAX_THROTTLE = 4;
+    const MAX_ROUNDS = 200;
+    const MAX_BOMBS = 5;
+    const MAX_FUEL = 9000;
+    const MAX_CRASH = 5;
+    const MAX_CRCOUNT = 10;   // ticks of crash animation
+    const STALLCOUNT = 6;
+    const FALLCOUNT = 10;     // falling-state gravity interval (see stepFall)
+    const TARG_HIT_COUNT = 10;
+    const HOME_X = 1270;
+    const HOME_RANGE = 18;    // snap-to-pad radius (original HOME is 16)
+    const BUL_SPEED = 10;
+    const BUL_LIFE = 10;
+    const BOMB_LIFE = 5;
+    const ANGLES = 16;
+    const SYM_WDTH = 16;
+    const SYM_HGHT = 16;
+
+    // Scoring constants (chunk 2)
+    const SCORE_ENEMY_PLANE = 50;
+    const SCORE_GROUND_TARGET = 100;
+    const SCORE_OIL_TANK = 200;
+    const SCORE_BIRD = -25;
+    const SCORE_OX = -200;
+    const SCORE_CRASH = -200;
+    const SCORE_LEFTOVER_PLANE = 25;
+
+    // Gravity table (verified from source)
+    const gravity = [0, -1, -2, -3, -4, -3, -2, -1, 0, 1, 2, 3, 4, 3, 2, 1];
+
+    // Sine/cosine table × 256
+    const sintab = [0, 98, 181, 237, 256, 237, 181, 98, 0, -98, -181, -237, -256, -237, -181, -98];
+
+    // Terrain: original fixed ground profile (y-coordinate of the ground
+    // surface from the bottom; screen y = MAP_H - terrain). Hardcoded array
+    // of 3000 values reconstructed from the original map data (range 26-199).
+    const ORIGINAL_GROUND = [
+199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+  199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+  199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+  199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+  199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+  199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+  199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+  199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+  199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+  199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+  199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+  199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+  199, 199, 199, 198, 197, 196, 195, 194, 193, 192, 191, 190, 189, 188, 187,
+  186, 185, 184, 183, 182, 181, 180, 179, 178, 177, 176, 175, 174, 173, 172,
+  171, 170, 169, 168, 167, 166, 165, 164, 163, 162, 161, 160, 159, 158, 157,
+  156, 155, 154, 153, 152, 151, 150, 149, 148, 147, 146, 145, 144, 143, 142,
+  141, 140, 139, 138, 137, 136, 135, 134, 133, 132, 131, 130, 129, 128, 127,
+  126, 125, 124, 123, 122, 121, 120, 119, 118, 117, 116, 115, 114, 113, 112,
+  111, 110, 109, 108, 107, 106, 105, 104, 103, 102, 101, 100, 99, 98, 97,
+  96, 95, 94, 93, 92, 91, 90, 89, 88, 87, 86, 85, 84, 83, 82,
+  81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67,
+  66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52,
+  51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37,
+  36, 35, 34, 33, 32, 31, 30, 29, 28, 27, 26, 26, 26, 26, 26,
+  26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26,
+  26, 26, 26, 26, 26, 26, 26, 27, 27, 26, 26, 26, 26, 26, 26,
+  26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 32,
+  32, 32, 32, 32, 32, 32, 32, 31, 31, 30, 29, 28, 28, 27, 26,
+  26, 26, 26, 27, 27, 28, 28, 28, 28, 29, 29, 29, 29, 29, 28,
+  28, 28, 28, 27, 27, 27, 27, 26, 26, 26, 26, 26, 26, 26, 26,
+  26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26,
+  26, 26, 26, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31,
+  32, 32, 33, 34, 35, 35, 36, 37, 38, 38, 39, 39, 40, 40, 41,
+  41, 42, 42, 43, 44, 44, 45, 46, 47, 48, 49, 50, 51, 52, 54,
+  55, 56, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70,
+  71, 73, 74, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75,
+  75, 75, 75, 75, 75, 75, 75, 75, 75, 74, 74, 74, 74, 73, 73,
+  72, 72, 71, 71, 70, 69, 69, 68, 67, 66, 64, 63, 62, 60, 58,
+  57, 55, 53, 51, 50, 48, 46, 44, 43, 41, 39, 37, 36, 34, 32,
+  30, 29, 27, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26,
+  26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26,
+  26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26,
+  26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26,
+  26, 26, 26, 26, 26, 26, 27, 27, 27, 27, 28, 28, 29, 29, 30,
+  30, 31, 32, 33, 34, 35, 36, 36, 37, 38, 39, 40, 41, 42, 42,
+  43, 44, 44, 45, 45, 46, 46, 47, 47, 48, 49, 50, 51, 52, 53,
+  54, 55, 56, 56, 57, 58, 59, 59, 60, 61, 62, 62, 63, 63, 64,
+  65, 65, 66, 66, 67, 68, 69, 69, 70, 71, 72, 72, 73, 74, 75,
+  75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 74, 74, 74,
+  74, 74, 74, 75, 75, 74, 74, 74, 74, 73, 73, 73, 73, 72, 72,
+  71, 71, 71, 71, 70, 70, 69, 69, 68, 68, 67, 67, 66, 66, 66,
+  66, 65, 65, 65, 65, 64, 64, 63, 63, 62, 62, 61, 61, 60, 60,
+  59, 59, 59, 58, 58, 58, 58, 58, 58, 58, 58, 58, 59, 59, 59,
+  59, 60, 60, 61, 61, 61, 61, 62, 62, 62, 62, 63, 63, 63, 63,
+  62, 62, 62, 62, 61, 61, 61, 61, 62, 62, 62, 62, 63, 63, 63,
+  63, 63, 63, 62, 62, 62, 62, 61, 61, 60, 60, 59, 59, 58, 58,
+  57, 57, 56, 55, 55, 54, 53, 53, 52, 52, 51, 51, 50, 50, 49,
+  49, 48, 48, 47, 47, 46, 46, 45, 45, 44, 44, 43, 43, 42, 42,
+  42, 42, 42, 42, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41,
+  41, 42, 42, 42, 43, 43, 44, 44, 45, 45, 46, 47, 47, 48, 49,
+  50, 50, 51, 52, 53, 53, 54, 55, 56, 56, 57, 58, 59, 59, 60,
+  61, 62, 62, 63, 64, 64, 65, 65, 66, 67, 68, 69, 70, 71, 72,
+  73, 74, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75,
+  75, 75, 75, 75, 75, 75, 75, 75, 74, 74, 73, 73, 73, 72, 72,
+  72, 72, 72, 72, 72, 71, 71, 71, 71, 70, 70, 69, 69, 68, 68,
+  67, 67, 66, 66, 65, 65, 64, 64, 63, 62, 61, 60, 59, 58, 57,
+  56, 54, 53, 52, 51, 49, 48, 47, 46, 45, 44, 44, 44, 44, 44,
+  43, 43, 43, 43, 42, 42, 42, 42, 42, 41, 41, 41, 41, 41, 41,
+  40, 40, 40, 40, 39, 39, 39, 39, 39, 38, 38, 38, 38, 38, 37,
+  37, 37, 37, 37, 36, 36, 36, 36, 36, 35, 35, 35, 35, 34, 34,
+  34, 34, 33, 33, 33, 33, 32, 32, 32, 32, 31, 31, 31, 30, 30,
+  30, 29, 29, 29, 28, 28, 27, 27, 27, 26, 26, 26, 26, 26, 26,
+  26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26,
+  26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26,
+  26, 26, 26, 27, 27, 27, 27, 27, 27, 27, 27, 27, 28, 28, 28,
+  28, 29, 29, 29, 29, 30, 30, 30, 30, 31, 31, 31, 32, 32, 32,
+  33, 33, 34, 34, 34, 35, 35, 36, 36, 37, 37, 38, 38, 39, 39,
+  40, 40, 41, 41, 42, 42, 43, 43, 43, 44, 44, 45, 45, 46, 46,
+  46, 47, 47, 47, 48, 48, 49, 49, 49, 50, 50, 50, 51, 51, 52,
+  52, 53, 53, 53, 54, 54, 55, 55, 56, 56, 57, 57, 58, 58, 59,
+  59, 60, 60, 60, 61, 61, 62, 62, 63, 63, 64, 64, 64, 64, 64,
+  64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64,
+  64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64,
+  64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64,
+  64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64,
+  64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64,
+  64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64,
+  64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64,
+  64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64,
+  64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64,
+  64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64,
+  64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64,
+  64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 63, 63, 62, 62,
+  61, 61, 61, 61, 60, 60, 60, 60, 60, 60, 59, 59, 59, 59, 59,
+  59, 59, 59, 58, 58, 58, 58, 58, 57, 57, 57, 57, 56, 56, 56,
+  56, 56, 56, 55, 55, 55, 55, 55, 55, 54, 54, 54, 54, 54, 54,
+  53, 53, 53, 53, 53, 53, 52, 52, 52, 52, 52, 52, 52, 52, 51,
+  51, 51, 51, 51, 51, 51, 51, 50, 50, 50, 50, 50, 50, 50, 50,
+  50, 50, 50, 50, 50, 50, 51, 51, 51, 51, 51, 51, 51, 52, 52,
+  52, 52, 53, 53, 53, 53, 54, 54, 54, 54, 55, 55, 56, 56, 56,
+  57, 57, 58, 58, 59, 59, 59, 60, 60, 60, 61, 61, 61, 62, 62,
+  62, 63, 63, 63, 64, 64, 64, 64, 65, 65, 65, 65, 66, 66, 66,
+  66, 67, 67, 67, 67, 67, 68, 68, 68, 68, 68, 68, 68, 69, 69,
+  69, 69, 69, 69, 69, 69, 70, 70, 70, 70, 71, 71, 71, 71, 72,
+  72, 72, 72, 73, 73, 73, 73, 74, 74, 74, 74, 75, 75, 75, 74,
+  74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74,
+  74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74,
+  75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75,
+  75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75,
+  75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75,
+  75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75,
+  75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75,
+  75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75,
+  75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75,
+  75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75,
+  75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75,
+  75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75,
+  75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75,
+  75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75,
+  75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 74, 73, 72,
+  71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57,
+  56, 55, 54, 54, 54, 54, 53, 53, 53, 53, 53, 53, 53, 53, 52,
+  52, 52, 52, 51, 51, 51, 51, 50, 50, 50, 50, 50, 49, 49, 49,
+  49, 49, 49, 49, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 47,
+  47, 47, 47, 47, 47, 47, 47, 46, 46, 46, 46, 46, 46, 46, 46,
+  46, 46, 46, 46, 46, 47, 47, 46, 46, 46, 46, 46, 46, 46, 46,
+  46, 46, 46, 46, 45, 45, 45, 45, 45, 45, 45, 44, 44, 44, 44,
+  44, 44, 44, 43, 43, 43, 43, 43, 43, 42, 42, 42, 42, 42, 42,
+  41, 41, 41, 41, 41, 40, 40, 40, 39, 39, 39, 38, 38, 38, 38,
+  37, 37, 37, 36, 36, 35, 35, 35, 34, 34, 34, 33, 33, 32, 32,
+  31, 31, 31, 30, 30, 29, 29, 28, 28, 28, 27, 27, 26, 26, 26,
+  26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26,
+  26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26,
+  26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26,
+  26, 26, 26, 26, 27, 27, 27, 27, 28, 28, 28, 29, 29, 30, 30,
+  31, 31, 32, 32, 33, 33, 34, 34, 34, 35, 35, 36, 36, 37, 37,
+  38, 39, 40, 40, 41, 42, 43, 43, 44, 45, 46, 47, 48, 49, 50,
+  51, 52, 53, 54, 55, 56, 57, 57, 58, 58, 59, 59, 60, 60, 60,
+  60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60,
+  60, 60, 60, 59, 59, 59, 59, 58, 58, 58, 58, 57, 57, 57, 57,
+  56, 56, 56, 56, 55, 55, 55, 55, 54, 54, 54, 54, 54, 55, 55,
+  56, 57, 58, 58, 59, 60, 61, 61, 62, 63, 64, 65, 66, 67, 68,
+  69, 70, 71, 72, 73, 74, 75, 75, 75, 75, 75, 75, 75, 75, 74,
+  74, 74, 74, 73, 73, 73, 73, 72, 72, 72, 71, 71, 70, 70, 69,
+  68, 67, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 54,
+  53, 52, 51, 49, 48, 47, 46, 44, 43, 41, 40, 38, 37, 35, 34,
+  32, 31, 29, 28, 26, 26, 26, 26, 26, 26, 27, 27, 27, 28, 28,
+  29, 29, 29, 30, 30, 30, 30, 30, 30, 30, 30, 30, 31, 31, 31,
+  31, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32,
+  32, 32, 32, 32, 32, 32, 31, 31, 31, 30, 30, 30, 30, 29, 29,
+  29, 28, 28, 27, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26,
+  27, 27, 27, 27, 28, 28, 28, 29, 29, 30, 30, 30, 30, 30, 30,
+  30, 30, 30, 31, 31, 32, 32, 32, 33, 33, 33, 33, 34, 34, 34,
+  34, 35, 35, 36, 36, 37, 37, 38, 39, 39, 40, 41, 41, 42, 42,
+  43, 43, 43, 44, 44, 44, 45, 45, 46, 46, 47, 47, 47, 47, 47,
+  48, 48, 49, 49, 50, 50, 51, 51, 52, 52, 53, 53, 54, 55, 56,
+  57, 57, 58, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59,
+  59, 59, 58, 58, 57, 57, 56, 56, 55, 55, 54, 54, 53, 53, 52,
+  52, 51, 51, 51, 50, 50, 50, 49, 49, 48, 48, 47, 47, 46, 46,
+  45, 44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 34, 34, 34, 33,
+  33, 33, 32, 32, 31, 31, 31, 30, 30, 30, 29, 29, 28, 28, 27,
+  27, 27, 27, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28,
+  28, 27, 27, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26,
+  26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26,
+  26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26,
+  27, 27, 27, 27, 28, 28, 28, 29, 29, 30, 30, 31, 31, 31, 31,
+  32, 32, 32, 31, 31, 31, 31, 31, 31, 31, 31, 30, 30, 30, 30,
+  29, 29, 28, 28, 28, 28, 27, 27, 27, 27, 26, 26, 26, 26, 26,
+  26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 27, 27, 27, 27,
+  27, 27, 27, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26,
+  27, 27, 28, 28, 29, 29, 29, 29, 29, 28, 28, 28, 28, 27, 27,
+  27, 27, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26,
+  26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 27, 27, 27,
+  27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 28, 28,
+  28, 28, 29, 29, 29, 29, 29, 29, 29, 30, 31, 32, 33, 34, 35,
+  36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50,
+  51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65,
+  66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80,
+  81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
+  96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110,
+  111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125,
+  126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140,
+  141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155,
+  156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170,
+  171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185,
+  186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 199,
+  199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+  199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+  199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+  199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+  199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+  199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+  199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+  199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+  199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+  199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+  199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+  199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+  199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+  199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+];
+
+    // ============ FLIGHT / WORLD STATE ============
+    // Phase 2 reads these. Nothing here is spawned in chunk 1.
+    // Single-player computer planes use slots 588 / 1720 / 2456.
+    const PLANE_SPAWNS = [588, 1270, 1330, 1360, 1630, 1660, 1720, 2456];
+    const ENEMY_SPAWNS = [588, 1720, 2456];
+    const OXEN_X = [1376, 1608];
+    const FLOCK_X = [370, 1000, 1630, 2630];
+
+    // eplanes: {x,y,dx,dy,angle,speed,accel,fuel,rounds,state,faction}
+    // ebullets: {x,y,dx,dy,life}
+    // Phase 2 fills them. stepEBullets/render already move and draw whatever is there.
+    // Phase 3: when no target has enemy:true, ++gamenum, +25 per plane left, reload.
+    //          minSpeed() and targetHitCount() already scale with gamenum.
+    // Phase 4: gate PC-speaker SFX on state.soundOn (engine, gun, bomb, explosion).
+
+    let state = {
+      gamenum: 0,
+      score: 0,
+      fuel: MAX_FUEL,
+      rounds: MAX_ROUNDS,
+      bombs: MAX_BOMBS,
+      planes: MAX_CRASH,
+      gameover: false,
+      paused: false,
+      soundOn: true,
+      testing: false,
+      flipping: false,
+      angle: 0,
+      ob_angle: 0,
+      speed: 0,
+      accel: 0,
+      flaps: 0,
+      dx: 0,
+      dy: 0,
+      x: HOME_X,
+      y: 100,
+      landed: true,
+      autopilot: false,
+      bailed: false,
+      stalled: false,
+      stallCount: 0,
+      falling: false,
+      fallCount: 0,
+      crashed: false,
+      crashCount: 0,
+      terrain: [],
+      targets: [],
+      bullets: [],
+      ebullets: [],
+      eplanes: [],
+      oxen: [],
+      flocks: [],
+      birds: [],
+      bombs_: [],
+      particles: [],
+      bombCounter: 0,
+      tickCount: 0,
+      tickAcc: 0,
+      lastTick: null,
+      periodHeld: false,
+      bKeyHeld: false,
+      hKeyHeld: false,
+      pKeyHeld: false,
+      sKeyHeld: false,
+      enterHeld: false,
+      sfxCount: 0,
+      lastSfx: '',
+      enemyShots: 0,
+      engineOn: false,
+      hEdge: false,
+      bEdge: false,
+      msg: '',
+    };
+
+    function minSpeed() {
+      // Phase 3: Sopwith 2 uses MIN_SPEED + gamenum. gamenum stays 0 until then.
+      return MIN_SPEED + state.gamenum;
+    }
+
+    function targetHitCount() {
+      return TARG_HIT_COUNT * (state.gamenum + 1);
+    }
+
+    // sintab is sin*256. Original COS is sintab[angle+4]. Screen y grows downward.
+    function cosComp(angle) { return sintab[(angle + 4) & 15] / 256; }
+    function sinComp(angle) { return sintab[angle & 15] / 256; }
+
+    function setVelocityFromAngle() {
+      const c = cosComp(state.angle);
+      const s = sinComp(state.angle);
+      state.dx = state.speed * c;
+      state.dy = -state.speed * s;
+    }
+
+    function wrapX(x) {
+      if (!Number.isFinite(x)) return HOME_X;
+      x %= MAP_W;
+      if (x < 0) x += MAP_W;
+      return x;
+    }
+
+    function wrapDelta(from, to) {
+      let d = to - from;
+      if (d > MAP_W / 2) d -= MAP_W;
+      if (d < -MAP_W / 2) d += MAP_W;
+      return d;
+    }
+
+    function groundYAt(wx) {
+      let x = Math.floor(wx);
+      if (!Number.isFinite(x)) x = HOME_X;
+      if (x < 0) x = 0;
+      else if (x >= state.terrain.length) x = state.terrain.length - 1;
+      return MAP_H - state.terrain[x];
+    }
+
+    function homePad() {
+      // Original parks the sprite top at groundHeight+13 (y-up), i.e. 13px of sky.
+      return { x: HOME_X, y: groundYAt(HOME_X) - 13 };
+    }
+
+    function parkAtHome(refuel) {
+      const pad = homePad();
+      state.x = pad.x;
+      state.y = pad.y;
+      state.landed = true;
+      state.autopilot = false;
+      state.crashed = false;
+      state.crashCount = 0;
+      state.falling = false;
+      state.fallCount = 0;
+      state.stalled = false;
+      state.stallCount = 0;
+      state.bailed = false;
+      state.speed = 0;
+      state.dx = 0;
+      state.dy = 0;
+      state.accel = 0;
+      state.flaps = 0;
+      state.flipping = false;
+      state.angle = 0;
+      state.ob_angle = 0;
+      if (refuel) {
+        state.fuel = MAX_FUEL;
+        state.rounds = MAX_ROUNDS;
+        state.bombs = MAX_BOMBS;
+      }
+    }
+
+    function enterStall() {
+      state.stalled = true;
+      state.stallCount = 0;
+      state.landed = false;
+      state.falling = false;
+      state.angle = 12;      // nose down (spec: 3*ANGLES/4)
+      state.ob_angle = 12;
+      state.speed = 0;
+      state.dx = 0;
+      state.dy = 0;
+    }
+
+    function enterFalling() {
+      if (state.falling || state.crashed || state.gameover) return;
+      state.falling = true;
+      state.fallCount = 0;
+      state.stalled = false;
+      state.landed = false;
+      state.autopilot = false;
+      state.bailed = false;
+    }
+
+    function enterCrash() {
+      if (state.crashed || state.gameover) return;
+      state.crashed = true;
+      state.crashCount = 0;
+      state.falling = false;
+      state.stalled = false;
+      state.landed = false;
+      state.bailed = false;
+      state.autopilot = false;
+      state.speed = 0;
+      state.dx = 0;
+      state.dy = 0;
+      spawnExplosion(state.x, state.y);
+    }
+
+    function spawnExplosion(x, y) {
+      sfx('crash');
+      for (let i = 0; i < 8; i++) {
+        state.particles.push({
+          x: x,
+          y: y,
+          dx: (Math.random() - 0.5) * 4,
+          dy: (Math.random() - 0.5) * 4,
+          life: 10 + Math.random() * 5,
+          color: Math.random() > 0.5 ? '#0ff' : '#f0f',
+        });
+      }
+    }
+
+    function initTerrain() {
+      state.terrain = ORIGINAL_GROUND.slice();
+    }
+
+    // 3 friendly buildings at the home base, 17 enemy buildings.
+    // enemy:false must NOT count toward the phase-3 win check.
+    function initTargets() {
+      state.targets = [];
+      const playerTargets = [
+        { x: 1210, type: 2 },
+        { x: 1240, type: 0 },
+        { x: 1440, type: 3 },
+      ];
+      for (const t of playerTargets) {
+        state.targets.push({ x: t.x, type: t.type, enemy: false, hits: targetHitCount() });
+      }
+      const enemyTargets = [
+        [191, 1], [284, 3], [409, 1], [539, 1], [685, 3], [807, 0], [934, 1],
+        [1550, 3], [1750, 0], [1780, 2], [2024, 1], [2159, 1], [2279, 3],
+        [2390, 3], [2549, 0], [2678, 0], [2763, 1],
+      ];
+      for (const [x, type] of enemyTargets) {
+        state.targets.push({ x, type, enemy: true, hits: targetHitCount() });
+      }
+    }
+
+    function resetGame() {
+      state.gamenum = 0;
+      state.score = 0;
+      state.planes = MAX_CRASH;
+      state.gameover = false;
+      state.paused = false;
+      state.bullets = [];
+      state.ebullets = [];
+      state.eplanes = [];
+      state.oxen = [];
+      state.flocks = [];
+      state.birds = [];
+      state.bombs_ = [];
+      state.particles = [];
+      state.bombCounter = 0;
+      state.tickCount = 0;
+      state.accel = 0;
+      state.flipping = false;
+      state.autopilot = false;
+      state.sfxCount = 0;
+      state.lastSfx = '';
+      state.enemyShots = 0;
+      state.engineOn = false;
+      initTerrain();
+      initTargets();
+      spawnEnemies();
+      initCritters();
+      parkAtHome(true);
+      stopEngine();
+    }
+
+    const NEAR_DIST = 150;
+    const CLOSE_LEAD = 32;
+    const AI_HOME = 16;
+    const LOW_FUEL = 1800;
+    const FLOCK_L = 370;
+    const FLOCK_R = 2630;
+    // Screen-space scatter. Original ibdy is y-up (negative = downward).
+    const BIRD_SCATTER = [
+      { x: 8, y: 16, dx: -2, dy: 1 },
+      { x: 3, y: 1, dx: 2, dy: 2 },
+      { x: 0, y: 8, dx: -3, dy: 1 },
+      { x: 6, y: 3, dx: 3, dy: 2 },
+      { x: 7, y: 12, dx: -1, dy: 1 },
+      { x: 14, y: 10, dx: 1, dy: 2 },
+      { x: 10, y: 7, dx: 1, dy: 1 },
+      { x: 12, y: 14, dx: -1, dy: 2 },
+    ];
+    // Single-player computer slots. Territory from original_targets[].
+    const ENEMY_DEFS = [
+      { x: 588, angle: 0, territoryL: 0, territoryR: 1154 },
+      { x: 1720, angle: 8, territoryL: 1155, territoryR: 2089 },
+      { x: 2456, angle: 8, territoryL: 2089, territoryR: 2999 },
+    ];
+
+    function bulletSpeed() {
+      return BUL_SPEED + state.gamenum;
+    }
+
+    // Squared-distance gate is applied by the caller. Early levels are shorter.
+    // Level 0 → 60, level 1 → 75, level 6+ → 150. Ground guns still require gamenum > 0.
+    function targetRangePx() {
+      let r = 150;
+      if (state.gamenum < 6) r -= 15 * (6 - state.gamenum);
+      return r < 1 ? 1 : r;
+    }
+
+    function integrateBody(b, onStall) {
+      if (b.landed || b.falling || b.crashed || b.bailed) return;
+      if ((state.tickCount & 3) !== 0) return;
+      if (!b.stalled && b.speed < minSpeed()) {
+        b.speed -= 1;
+      } else {
+        const limit = minSpeed() + b.accel + gravity[b.angle & 15];
+        if (b.speed < limit) b.speed += 1;
+        else if (b.speed > limit) b.speed -= 1;
+      }
+      if (b.speed < 0) b.speed = 0;
+      if (!b.stalled && b.speed <= 0) onStall();
+    }
+
+    function bodyVelocity(b) {
+      const c = cosComp(b.angle);
+      const s = sinComp(b.angle);
+      b.dx = b.speed * c;
+      b.dy = -b.speed * s;
+    }
+
+    function bodyChaseAngle(b) {
+      if (b.angle === b.ob_angle) return;
+      const diff = (b.ob_angle - b.angle + 16) % 16;
+      if (diff === 0) return;
+      if (diff <= 8) b.angle = (b.angle + 1) % 16;
+      else b.angle = (b.angle + 15) % 16;
+    }
+
+    function bodyMove(b) {
+      if (!Number.isFinite(b.dx)) b.dx = 0;
+      if (!Number.isFinite(b.dy)) b.dy = 0;
+      b.x = wrapX(b.x + b.dx);
+      b.y += b.dy;
+      if (!Number.isFinite(b.y)) b.y = 50;
+      if (b.y < 0) b.y = 0;
+      else if (b.y > MAP_H - 1) b.y = MAP_H - 1;
+    }
+
+    function bodyDrainFuel(b, onEmpty) {
+      if (b.landed || b.crashed || b.bailed || b.falling) return;
+      if (b.fuel <= 0) { onEmpty(); return; }
+      b.fuel -= b.speed;
+      if (b.fuel <= 0) { b.fuel = 0; onEmpty(); }
+    }
+
+    function makeEnemy(def) {
+      const gy = groundYAt(def.x);
+      let y = Math.min(48, gy - 30);
+      if (y > gy - 8) y = Math.max(0, gy - 8);
+      if (y < 4) y = 4;
+      return {
+        x: def.x, y: y, dx: 0, dy: 0,
+        angle: def.angle, ob_angle: def.angle,
+        speed: minSpeed(), accel: MAX_THROTTLE, flaps: 0,
+        fuel: MAX_FUEL, rounds: MAX_ROUNDS,
+        landed: false, stalled: false, stallCount: 0,
+        falling: false, fallCount: 0,
+        crashed: false, crashCount: 0,
+        bailed: false, goingHome: false, dead: false,
+        spawnX: def.x,
+        territoryL: def.territoryL,
+        territoryR: def.territoryR,
+      };
+    }
+
+    function spawnEnemies() {
+      state.eplanes = ENEMY_DEFS.map(makeEnemy);
+    }
+
+    function enemyHomeY(e) {
+      return groundYAt(e.spawnX) - 13;
+    }
+
+    function parkEnemy(e) {
+      e.x = e.spawnX;
+      e.y = enemyHomeY(e);
+      e.landed = true;
+      e.goingHome = false;
+      e.crashed = false;
+      e.crashCount = 0;
+      e.falling = false;
+      e.fallCount = 0;
+      e.stalled = false;
+      e.stallCount = 0;
+      e.dead = false;
+      e.speed = 0;
+      e.dx = 0;
+      e.dy = 0;
+      e.accel = 0;
+      e.fuel = MAX_FUEL;
+      e.rounds = MAX_ROUNDS;
+      e.angle = e.spawnX === ENEMY_DEFS[0].x ? 0 : 8;
+      e.ob_angle = e.angle;
+    }
+
+    function enemyStall(e) {
+      e.stalled = true;
+      e.stallCount = 0;
+      e.landed = false;
+      e.falling = false;
+      e.angle = 12;
+      e.ob_angle = 12;
+      e.speed = 0;
+      e.dx = 0;
+      e.dy = 0;
+    }
+
+    function enemyFall(e) {
+      if (e.falling || e.crashed || e.dead) return;
+      e.falling = true;
+      e.fallCount = 0;
+      e.stalled = false;
+      e.landed = false;
+      e.goingHome = false;
+    }
+
+    function enemyCrash(e, award) {
+      if (e.crashed || e.dead) return;
+      e.crashed = true;
+      e.crashCount = 0;
+      e.falling = false;
+      e.stalled = false;
+      e.landed = false;
+      e.goingHome = false;
+      e.speed = 0;
+      e.dx = 0;
+      e.dy = 0;
+      if (award) state.score += SCORE_ENEMY_PLANE;
+      spawnExplosion(e.x, e.y);
+    }
+
+    function aiWillCrash(e, ang, spd) {
+      const s = sinComp(ang);
+      const c = cosComp(ang);
+      const nx = wrapX(e.x + spd * c * 3);
+      const ny = e.y - spd * s * 3;
+      const altNow = groundYAt(e.x) - e.y;
+      if (altNow > 50 && (groundYAt(nx) - ny) > 20) return false;
+      const alt = groundYAt(nx) - ny;
+      if (alt < 8) return true;
+      if (ny >= groundYAt(nx)) return true;
+      return false;
+    }
+
+    function aimEnemy(e, ax, ay) {
+      const choices = [-1, 0, 1];
+      let best = 0;
+      let bestR = Infinity;
+      let safe = false;
+      const spd = Math.max(e.speed || 0, minSpeed());
+      for (const fl of choices) {
+        const ang = (e.angle + fl + 16) % 16;
+        if (aiWillCrash(e, ang, spd)) continue;
+        const nx = e.x + spd * cosComp(ang);
+        const ny = e.y - spd * sinComp(ang);
+        const r = (nx - ax) * (nx - ax) + (ny - ay) * (ny - ay);
+        if (r < bestR) { bestR = r; best = fl; safe = true; }
+      }
+      if (!safe) {
+        let bestUp = -Infinity;
+        best = 0;
+        for (const fl of choices) {
+          const up = sinComp((e.angle + fl + 16) % 16);
+          if (up > bestUp) { bestUp = up; best = fl; }
+        }
+        e.accel = Math.max(0, e.accel - 1);
+      } else if (e.accel < MAX_THROTTLE) {
+        e.accel += 1;
+      }
+      if (e.speed < minSpeed()) e.accel = MAX_THROTTLE;
+      e.ob_angle = (e.angle + best + 16) % 16;
+    }
+
+    function playerThreat() {
+      return !state.crashed && !state.gameover && !state.bailed &&
+             !state.falling && !state.landed && !state.stalled;
+    }
+
+    function wantsAttack(e) {
+      if (!playerThreat()) return false;
+      if (state.x < e.territoryL || state.x > e.territoryR) return false;
+      const dx = e.x - state.x, dy = e.y - state.y;
+      return dx * dx + dy * dy <= NEAR_DIST * NEAR_DIST;
+    }
+
+    function maybeEnemyShot(e) {
+      if (e.rounds <= 0 || e.landed || e.stalled || e.falling || e.crashed) return;
+      const tx = state.x + state.dx * 4;
+      const ty = state.y + state.dy * 4;
+      const dx = tx - e.x;
+      const dy = ty - e.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 12 || dist > NEAR_DIST) return;
+      const want = Math.atan2(-dy, dx === 0 ? 1 : dx);
+      let desired = Math.round(want / (Math.PI * 2) * 16) % 16;
+      if (desired < 0) desired += 16;
+      const diff = Math.min((desired - e.angle + 16) % 16, (e.angle - desired + 16) % 16);
+      if (diff > 2) return;
+      e.rounds--;
+      state.enemyShots++;
+      const bspeed = bulletSpeed();
+      state.ebullets.push({
+        x: e.x + cosComp(e.angle) * 8,
+        y: e.y - sinComp(e.angle) * 8,
+        dx: dx / dist * bspeed,
+        dy: dy / dist * bspeed,
+        life: BUL_LIFE,
+      });
+      sfx('gun');
+    }
+
+    function enemyThink(e) {
+      if (e.fuel > 0 && e.fuel < LOW_FUEL && !e.landed) e.goingHome = true;
+      if (e.goingHome) {
+        const hy = enemyHomeY(e);
+        if (Math.abs(wrapDelta(e.x, e.spawnX)) <= AI_HOME && Math.abs(e.y - hy) <= AI_HOME) {
+          parkEnemy(e);
+          return;
+        }
+        aimEnemy(e, e.spawnX, hy);
+        return;
+      }
+      if (e.landed) {
+        e.fuel = MAX_FUEL;
+        e.rounds = MAX_ROUNDS;
+        e.speed = 0;
+        e.dx = 0;
+        e.dy = 0;
+        if (wantsAttack(e)) {
+          e.landed = false;
+          e.goingHome = false;
+          e.speed = minSpeed();
+          e.accel = MAX_THROTTLE;
+        }
+        return;
+      }
+      if (wantsAttack(e)) {
+        const dist = Math.hypot(e.x - state.x, e.y - state.y);
+        // Lead the shot, but break off inside CLOSE so this is not a ram.
+        if (dist < CLOSE_LEAD + 4) {
+          aimEnemy(e, state.x + (e.x < state.x ? -48 : 48), Math.max(8, state.y - 36));
+        } else {
+          const lx = state.x - CLOSE_LEAD * cosComp(state.angle);
+          const ly = state.y + CLOSE_LEAD * sinComp(state.angle);
+          aimEnemy(e, lx, ly);
+        }
+        maybeEnemyShot(e);
+        return;
+      }
+      const mid = (e.territoryL + e.territoryR) / 2;
+      const gy = groundYAt(mid);
+      const cy = Math.max(8, Math.min(gy - 36, 70));
+      aimEnemy(e, mid, cy);
+    }
+
+    function stepOneEnemy(e) {
+      if (e.dead) return;
+      if (e.crashed) {
+        e.crashCount++;
+        if (e.crashCount >= MAX_CRCOUNT) {
+          const fresh = makeEnemy({
+            x: e.spawnX,
+            angle: e.spawnX === ENEMY_DEFS[0].x ? 0 : 8,
+            territoryL: e.territoryL,
+            territoryR: e.territoryR,
+          });
+          Object.assign(e, fresh);
+          parkEnemy(e);
+        }
+        return;
+      }
+      if (e.falling) {
+        e.fallCount++;
+        if (e.fallCount >= FALLCOUNT / 2) {
+          if (e.dx > 1) e.dx -= 1;
+          else if (e.dx < -1) e.dx += 1;
+          else e.dx = 0;
+          if (e.dy < 10) e.dy += 1;
+          e.fallCount = 0;
+        }
+        bodyMove(e);
+        if (e.y >= groundYAt(e.x)) enemyCrash(e, false);
+        return;
+      }
+      if (e.stalled) {
+        e.stallCount++;
+        e.angle = 12;
+        e.ob_angle = 12;
+        integrateBody(e, () => enemyStall(e));
+        e.dx = 0;
+        e.dy = e.speed;
+        if (e.stallCount >= STALLCOUNT && e.speed >= minSpeed()) {
+          e.stalled = false;
+          e.stallCount = 0;
+          bodyVelocity(e);
+        }
+        bodyMove(e);
+        if (e.y <= 0) { enemyStall(e); return; }
+        if (e.y >= groundYAt(e.x)) enemyCrash(e, false);
+        return;
+      }
+
+      enemyThink(e);
+      if (e.landed || e.crashed) {
+        e.speed = 0;
+        e.dx = 0;
+        e.dy = 0;
+        return;
+      }
+      bodyChaseAngle(e);
+      integrateBody(e, () => enemyStall(e));
+      if (e.stalled) return;
+      bodyVelocity(e);
+      bodyMove(e);
+      if (e.y <= 0) { enemyStall(e); return; }
+      if (e.y >= groundYAt(e.x)) { enemyCrash(e, false); return; }
+      for (let i = 0; i < state.targets.length; i++) {
+        const t = state.targets[i];
+        const ty = groundYAt(t.x) - 2;
+        if (Math.abs(e.x - t.x) < 10 && Math.abs(e.y - ty) < 10) {
+          enemyCrash(e, false);
+          return;
+        }
+      }
+      bodyDrainFuel(e, () => enemyFall(e));
+      if (!state.crashed && !state.gameover && !state.bailed && !state.landed &&
+          Math.hypot(e.x - state.x, e.y - state.y) < 12) {
+        enemyCrash(e, true);
+        enterFalling();
+      }
+    }
+
+    function stepEnemies() {
+      for (let i = 0; i < state.eplanes.length; i++) stepOneEnemy(state.eplanes[i]);
+    }
+
+    function initCritters() {
+      state.oxen = OXEN_X.map(x => ({ x: x, y: groundYAt(x) - 6, alive: true }));
+      state.flocks = FLOCK_X.map(x => ({
+        x: x,
+        y: 12,
+        dx: x < MAP_W / 2 ? 2 : -2,
+        alive: true,
+      }));
+      state.birds = [];
+    }
+
+    function burstFlock(f) {
+      if (!f.alive) return;
+      f.alive = false;
+      state.score += SCORE_BIRD;
+      for (let i = 0; i < BIRD_SCATTER.length; i++) {
+        const s = BIRD_SCATTER[i];
+        state.birds.push({
+          x: f.x + s.x,
+          y: f.y + s.y,
+          dx: s.dx,
+          dy: s.dy,
+          alive: true,
+        });
+      }
+      spawnExplosion(f.x, f.y);
+    }
+
+    function stepCritters() {
+      for (let i = 0; i < state.flocks.length; i++) {
+        const f = state.flocks[i];
+        if (!f.alive) continue;
+        if (f.x < FLOCK_L) f.dx = Math.abs(f.dx);
+        else if (f.x > FLOCK_R) f.dx = -Math.abs(f.dx);
+        f.x += f.dx;
+      }
+      for (let i = state.birds.length - 1; i >= 0; i--) {
+        const b = state.birds[i];
+        if (!b.alive) { state.birds.splice(i, 1); continue; }
+        b.x += b.dx;
+        b.y += b.dy;
+        const gy = groundYAt(b.x);
+        if (b.x < 1 || b.x > MAP_W - 2 || b.y < 1 || b.y >= gy - 1) {
+          b.dy = -b.dy;
+          b.dx = ((state.tickCount + i) & 7) - 4;
+          if (b.dx === 0) b.dx = 1;
+          b.y += b.dy;
+          if (b.y >= gy || b.y < 0) b.alive = false;
+        }
+      }
+    }
+
+    function checkCritters() {
+      if (state.landed || state.crashed || state.bailed) return false;
+      for (let i = 0; i < state.oxen.length; i++) {
+        const o = state.oxen[i];
+        if (o.alive && Math.hypot(state.x - o.x, state.y - o.y) < 10) {
+          o.alive = false;
+          state.score += SCORE_OX;
+          spawnExplosion(o.x, o.y);
+          enterCrash();
+          return true;
+        }
+      }
+      for (let i = 0; i < state.flocks.length; i++) {
+        const f = state.flocks[i];
+        if (f.alive && Math.hypot(state.x - f.x, state.y - f.y) < 10) {
+          burstFlock(f);
+          enterFalling();
+          return true;
+        }
+      }
+      for (let i = 0; i < state.birds.length; i++) {
+        const b = state.birds[i];
+        if (b.alive && Math.hypot(state.x - b.x, state.y - b.y) < 6) {
+          b.alive = false;
+          state.score += SCORE_BIRD;
+          enterFalling();
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function projectileHitWorld(x0, y0, x1, y1) {
+      for (let i = 0; i < state.eplanes.length; i++) {
+        const e = state.eplanes[i];
+        if (e.dead || e.crashed) continue;
+        if (segmentHits(x0, y0, x1, y1, e.x, e.y, 8)) {
+          enemyCrash(e, true);
+          return true;
+        }
+      }
+      for (let i = 0; i < state.oxen.length; i++) {
+        const o = state.oxen[i];
+        if (!o.alive) continue;
+        if (segmentHits(x0, y0, x1, y1, o.x, o.y, 8)) {
+          o.alive = false;
+          state.score += SCORE_OX;
+          spawnExplosion(o.x, o.y);
+          return true;
+        }
+      }
+      for (let i = 0; i < state.flocks.length; i++) {
+        const f = state.flocks[i];
+        if (!f.alive) continue;
+        if (segmentHits(x0, y0, x1, y1, f.x, f.y, 8)) {
+          burstFlock(f);
+          return true;
+        }
+      }
+      for (let i = 0; i < state.birds.length; i++) {
+        const b = state.birds[i];
+        if (!b.alive) continue;
+        if (segmentHits(x0, y0, x1, y1, b.x, b.y, 6)) {
+          b.alive = false;
+          state.score += SCORE_BIRD;
+          spawnExplosion(b.x, b.y);
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function stepGroundFire() {
+      if (state.gamenum <= 0) return;
+      if (state.crashed || state.gameover || state.bailed || state.falling) return;
+      // Aggression 2: every tick once gamenum > 1, otherwise every other tick.
+      if (!(state.gamenum > 1 || (state.tickCount % 2) === 1)) return;
+      const range = targetRangePx();
+      const range2 = range * range;
+      const bspeed = bulletSpeed();
+      for (let i = 0; i < state.targets.length; i++) {
+        const t = state.targets[i];
+        if (!t.enemy) continue;
+        const ty = groundYAt(t.x) - 4;
+        const leadX = state.x + state.dx * 4;
+        const leadY = state.y + state.dy * 4;
+        const dx = leadX - t.x;
+        const dy = leadY - ty;
+        if (Math.abs(dx) > 100 || Math.abs(dy) > 100) continue;
+        const rdx = state.x - t.x;
+        const rdy = state.y - ty;
+        const r2 = rdx * rdx + rdy * rdy;
+        if (r2 < 1 || r2 >= range2) continue;
+        const dist = Math.hypot(dx, dy) || 1;
+        state.ebullets.push({
+          x: t.x,
+          y: ty - 2,
+          dx: dx / dist * bspeed,
+          dy: dy / dist * bspeed,
+          life: BUL_LIFE,
+        });
+        sfx('gun');
+      }
+    }
+
+    function awardTarget(index) {
+      const t = state.targets[index];
+      if (!t) return;
+      // Friendly buildings can be destroyed, but they do not pay out.
+      if (t.enemy) state.score += t.type === 2 ? SCORE_OIL_TANK : SCORE_GROUND_TARGET;
+      spawnExplosion(t.x, groundYAt(t.x));
+      state.targets.splice(index, 1);
+      // Phase 3 win: state.targets.every(t => !t.enemy) → end level.
+    }
+
+    function segmentHits(x0, y0, x1, y1, tx, ty, r) {
+      const dx = x1 - x0, dy = y1 - y0;
+      const len2 = dx * dx + dy * dy;
+      let t = 0;
+      if (len2 > 0) {
+        t = ((tx - x0) * dx + (ty - y0) * dy) / len2;
+        if (t < 0) t = 0;
+        else if (t > 1) t = 1;
+      }
+      const ex = tx - (x0 + t * dx);
+      const ey = ty - (y0 + t * dy);
+      return ex * ex + ey * ey <= r * r;
+    }
+
+    // Original speed: every 4th tick, ±1 toward (minSpeed + throttle + gravity[angle]).
+    // Below minSpeed while still flying, keep decelerating into a stall.
+    // Climbing costs speed; full throttle (accel 4) holds a vertical climb at minSpeed.
+    // Enemy planes call integrateBody with the same formula — one physics model.
+    function integrateSpeed() {
+      integrateBody(state, enterStall);
+    }
+
+    function adjustThrottle() {
+      if (state.autopilot) {
+        state.accel = MAX_THROTTLE;
+        return;
+      }
+      if (keys['KeyX']) state.accel = Math.min(MAX_THROTTLE, state.accel + 1);
+      else if (keys['KeyZ']) state.accel = Math.max(0, state.accel - 1);
+    }
+
+    function chaseAngle() {
+      if (state.angle === state.ob_angle) return;
+      const diff = (state.ob_angle - state.angle + 16) % 16;
+      if (diff === 0) return;
+      if (diff <= 8) state.angle = (state.angle + 1) % 16;
+      else state.angle = (state.angle + 15) % 16;
+    }
+
+    function steerAutopilot() {
+      const pad = homePad();
+      const dx = wrapDelta(state.x, pad.x);
+      const dy = pad.y - state.y;
+      state.accel = MAX_THROTTLE;
+      // Don't lawn-dart. Far from the pad, climb if the ground ahead is close.
+      if (Math.abs(dx) >= 40) {
+        const ahead = wrapX(state.x + Math.sign(dx || 1) * 24);
+        if (state.y > groundYAt(ahead) - 24) {
+          state.ob_angle = dx >= 0 ? 3 : 5;
+          return;
+        }
+      }
+      const ang = Math.atan2(-dy, dx === 0 ? 1 : dx);
+      const desired = Math.round(ang / (Math.PI * 2) * 16);
+      state.ob_angle = ((desired % 16) + 16) % 16;
+    }
+
+    function tryParkAutopilot() {
+      const pad = homePad();
+      if (Math.hypot(wrapDelta(state.x, pad.x), state.y - pad.y) <= HOME_RANGE) {
+        parkAtHome(true);
+        return true;
+      }
+      return false;
+    }
+
+    function moveBody() {
+      if (!Number.isFinite(state.dx)) state.dx = 0;
+      if (!Number.isFinite(state.dy)) state.dy = 0;
+      state.x = wrapX(state.x + state.dx);
+      state.y += state.dy;
+      if (!Number.isFinite(state.y)) state.y = homePad().y;
+      if (state.y < 0) state.y = 0;
+      else if (state.y > MAP_H - 1) state.y = MAP_H - 1;
+    }
+
+    function checkTerrain() {
+      if (state.landed || state.crashed || state.bailed) return false;
+      const gy = groundYAt(state.x);
+      if (state.y < gy) return false;
+      // Autopilot touching down inside the home approach parks instead of crashing.
+      if (state.autopilot && Math.abs(wrapDelta(state.x, HOME_X)) < 48) {
+        parkAtHome(true);
+        return true;
+      }
+      enterCrash();
+      return true;
+    }
+
+    function checkPlaneTargets() {
+      if (state.landed || state.crashed || state.bailed) return false;
+      for (let i = 0; i < state.targets.length; i++) {
+        const t = state.targets[i];
+        const ty = groundYAt(t.x) - 2;
+        if (Math.abs(state.x - t.x) < 10 && Math.abs(state.y - ty) < 10) {
+          enterCrash();
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function drainFuel() {
+      if (state.landed || state.crashed || state.bailed || state.falling || state.gameover) return;
+      if (state.fuel <= 0) {
+        enterFalling();
+        return;
+      }
+      state.fuel -= state.speed;
+      if (state.fuel <= 0) {
+        state.fuel = 0;
+        enterFalling();
+      }
+    }
+
+    function readFlightInput() {
+      if (state.hEdge && !state.landed) state.autopilot = true;
+      const manual = !!(keys['Comma'] || keys['Slash'] || keys['KeyX'] || keys['KeyZ']);
+      if (state.autopilot && manual) state.autopilot = false;
+
+      if (state.autopilot && !state.landed) {
+        if (tryParkAutopilot()) return;
+        steerAutopilot();
+        state.flaps = 0;
+      } else {
+        adjustThrottle();
+        if (keys['Comma']) state.flaps = state.flipping ? -1 : 1;
+        else if (keys['Slash']) state.flaps = state.flipping ? 1 : -1;
+        else state.flaps = 0;
+        if (state.flaps) state.ob_angle = (state.ob_angle + state.flaps + 16) % 16;
+      }
+
+      // Throttle or elevator leaves the runway at min speed. Decel alone does not.
+      if (state.landed && (state.accel > 0 || state.flaps)) {
+        state.landed = false;
+        state.speed = minSpeed();
+        state.angle = state.ob_angle;
+      }
+    }
+
+    function stepStall() {
+      if (state.hEdge) state.autopilot = true;
+      const manual = !!(keys['Comma'] || keys['Slash'] || keys['KeyX'] || keys['KeyZ']);
+      if (state.autopilot && manual) state.autopilot = false;
+      adjustThrottle();
+      state.stallCount++;
+      state.angle = 12;
+      state.ob_angle = 12;
+      integrateSpeed();
+      state.dx = 0;
+      state.dy = state.speed;
+      if (state.stallCount >= STALLCOUNT && state.speed >= minSpeed()) {
+        state.stalled = false;
+        state.stallCount = 0;
+        setVelocityFromAngle();
+      }
+      moveBody();
+      if (checkTerrain()) return;
+      if (checkPlaneTargets()) return;
+      if (checkCritters()) return;
+      drainFuel();
+    }
+
+    function stepFall() {
+      // Source FALLING: hitcount starts at FALLCOUNT and drops by 2 each tick,
+      // then dx eases toward 0 and dy steps down (here: screen-down +1). The
+      // plane falls until it hits the ground — it does not explode in mid-air.
+      state.fallCount++;
+      if (state.fallCount >= FALLCOUNT / 2) {
+        if (state.dx > 1) state.dx -= 1;
+        else if (state.dx < -1) state.dx += 1;
+        else state.dx = 0;
+        if (state.dy < 10) state.dy += 1;
+        state.fallCount = 0;
+      }
+      moveBody();
+      checkTerrain();
+    }
+
+    function stepBail() {
+      // Drift is a unit of the old heading. speed 0 must not produce NaN.
+      const drift = (state.speed && Number.isFinite(state.dx)) ? state.dx / state.speed : 0;
+      state.dx = Number.isFinite(drift) ? drift : 0;
+      state.dy = 1;
+      moveBody();
+      if (state.y >= groundYAt(state.x)) {
+        state.bailed = false;
+        if (Math.abs(wrapDelta(state.x, HOME_X)) < 40) parkAtHome(true);
+        else enterCrash();
+      }
+    }
+
+    function stepPlane() {
+      if (state.crashed || state.gameover) return;
+      if (state.bailed) { stepBail(); return; }
+      if (state.falling) { stepFall(); return; }
+      if (state.stalled) { stepStall(); return; }
+
+      readFlightInput();
+      if (state.landed) {
+        state.speed = 0;
+        state.dx = 0;
+        state.dy = 0;
+        return;
+      }
+
+      chaseAngle();
+      integrateSpeed();
+      if (state.stalled) return;
+      setVelocityFromAngle();
+      moveBody();
+      if (state.y <= 0) { enterStall(); return; }
+      if (checkTerrain()) return;
+      if (checkPlaneTargets()) return;
+      drainFuel();
+    }
+
+    function pollEdges() {
+      const canFlip = !state.crashed && !state.landed && !state.falling &&
+                      !state.bailed && !state.stalled && !state.gameover;
+      if (canFlip && keys['Period'] && !state.periodHeld) state.flipping = !state.flipping;
+      state.periodHeld = !!keys['Period'];
+
+      state.hEdge = !!(keys['KeyH'] && !state.hKeyHeld);
+      state.hKeyHeld = !!keys['KeyH'];
+      state.bEdge = !!(keys['KeyB'] && !state.bKeyHeld);
+      state.bKeyHeld = !!keys['KeyB'];
+
+      const canFire = !state.crashed && !state.falling && !state.bailed && !state.gameover;
+      // Nose spawn. The spec's (8,-8) is y-up center alignment, not "8px above" on screen.
+      if (canFire && keys['Space'] && state.rounds > 0) {
+        state.rounds--;
+        const c = cosComp(state.angle), s = sinComp(state.angle);
+        state.bullets.push({
+          x: state.x + c * 8,
+          y: state.y - s * 8,
+          dx: c * bulletSpeed(),
+          dy: -s * bulletSpeed(),
+          life: BUL_LIFE,
+        });
+        sfx('gun');
+      }
+      if (canFire && state.bEdge && state.bombs > 0) {
+        state.bombs--;
+        state.bombCounter++;
+        state.bombs_.push({
+          x: state.x,
+          y: state.y,
+          dx: state.dx,
+          dy: state.dy,
+          life: BOMB_LIFE,
+          id: state.bombCounter,
+        });
+        sfx('bomb');
+      }
+    }
+
+    // Synthesized PC-speaker stand-ins. No samples. Gated on state.soundOn.
+    // state.testing records the gate without touching WebAudio.
+    const audio = { ctx: null, master: null, engine: null, engineGain: null, gunTick: -1 };
+
+    function ensureAudio() {
+      if (state.testing) return null;
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      if (!audio.ctx) {
+        try {
+          audio.ctx = new AC();
+          audio.master = audio.ctx.createGain();
+          audio.master.gain.value = 0.18;
+          audio.master.connect(audio.ctx.destination);
+        } catch (err) {
+          audio.ctx = null;
+          return null;
+        }
+      }
+      if (audio.ctx.state === 'suspended') audio.ctx.resume().catch(() => {});
+      return audio.ctx;
+    }
+
+    function tone(ctx, freq, dur, type, vol) {
+      const t = ctx.currentTime;
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = type;
+      o.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(vol, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      o.connect(g);
+      g.connect(audio.master);
+      o.start(t);
+      o.stop(t + dur + 0.02);
+    }
+
+    function noiseBurst(ctx, dur) {
+      const t = ctx.currentTime;
+      const n = Math.max(1, Math.floor(ctx.sampleRate * dur));
+      const buf = ctx.createBuffer(1, n, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < n; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / n);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const filt = ctx.createBiquadFilter();
+      filt.type = 'lowpass';
+      filt.frequency.value = 700;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.3, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      src.connect(filt);
+      filt.connect(g);
+      g.connect(audio.master);
+      src.start(t);
+      src.stop(t + dur + 0.02);
+    }
+
+    function sfx(kind) {
+      state.lastSfx = kind;
+      if (!state.soundOn) return;
+      state.sfxCount++;
+      if (state.testing) return;
+      const ctx = ensureAudio();
+      if (!ctx) return;
+      if (kind === 'gun') {
+        if (audio.gunTick === state.tickCount) return;
+        audio.gunTick = state.tickCount;
+        tone(ctx, 1600, 0.035, 'square', 0.06);
+      } else if (kind === 'bomb') {
+        tone(ctx, 140, 0.18, 'sawtooth', 0.1);
+      } else if (kind === 'crash') {
+        noiseBurst(ctx, 0.28);
+        tone(ctx, 90, 0.22, 'square', 0.07);
+      }
+    }
+
+    function stopEngine() {
+      if (!audio.engine) return;
+      try { audio.engine.stop(); } catch (err) {}
+      audio.engine = null;
+      audio.engineGain = null;
+    }
+
+    function stepEngine() {
+      const want = !!(state.soundOn && !state.paused && !state.gameover &&
+        !state.landed && !state.crashed && !state.bailed && !state.falling);
+      state.engineOn = want;
+      if (state.testing || !want) { stopEngine(); return; }
+      const ctx = ensureAudio();
+      if (!ctx) return;
+      if (!audio.engine) {
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.type = 'sawtooth';
+        g.gain.value = 0.025;
+        o.frequency.value = 80;
+        o.connect(g);
+        g.connect(audio.master);
+        o.start();
+        audio.engine = o;
+        audio.engineGain = g;
+      }
+      audio.engine.frequency.setTargetAtTime(70 + (state.speed || 0) * 22, ctx.currentTime, 0.05);
+    }
+
+    function stepCrash() {
+      if (!state.crashed) return false;
+      state.crashCount++;
+      if (state.crashCount >= MAX_CRCOUNT) {
+        state.planes--;
+        state.crashed = false;
+        if (state.planes <= 0) {
+          state.gameover = true;
+          state.planes = 0;
+          return true;
+        }
+        parkAtHome(true);
+      }
+      return true;
+    }
+
+    function stepBullets() {
+      for (let i = state.bullets.length - 1; i >= 0; i--) {
+        const b = state.bullets[i];
+        const x0 = b.x, y0 = b.y;
+        b.x += b.dx;
+        b.y += b.dy;
+        b.life--;
+        let dead = b.life <= 0 || b.y < 0 || b.y > MAP_H || b.x < 0 || b.x > MAP_W;
+        if (!dead && b.y >= groundYAt(b.x)) dead = true;
+        for (let ti = state.targets.length - 1; ti >= 0 && !dead; ti--) {
+          const t = state.targets[ti];
+          const ty = groundYAt(t.x) - 2;
+          if (segmentHits(x0, y0, b.x, b.y, t.x, ty, 8)) {
+            t.hits--;
+            if (t.hits <= 0) awardTarget(ti);
+            dead = true;
+          }
+        }
+        if (!dead && projectileHitWorld(x0, y0, b.x, b.y)) dead = true;
+        if (dead) state.bullets.splice(i, 1);
+      }
+    }
+
+    function stepBombs() {
+      for (let i = state.bombs_.length - 1; i >= 0; i--) {
+        const bomb = state.bombs_[i];
+        bomb.life--;
+        if (bomb.life <= 0) {
+          bomb.dy += 1;
+          if (bomb.dy > 10) bomb.dy = 10;
+          bomb.life = BOMB_LIFE;
+        }
+        const x0 = bomb.x, y0 = bomb.y;
+        bomb.x += bomb.dx;
+        bomb.y += bomb.dy;
+        let exploded = false;
+        for (let ti = state.targets.length - 1; ti >= 0; ti--) {
+          const t = state.targets[ti];
+          const ty = groundYAt(t.x) - 2;
+          if (segmentHits(x0, y0, bomb.x, bomb.y, t.x, ty, 10)) {
+            awardTarget(ti);
+            exploded = true;
+            break;
+          }
+        }
+        if (!exploded && projectileHitWorld(x0, y0, bomb.x, bomb.y)) {
+          spawnExplosion(bomb.x, bomb.y);
+          exploded = true;
+        }
+        if (!exploded && (bomb.y >= groundYAt(bomb.x) || bomb.y > MAP_H)) {
+          const gy = groundYAt(bomb.x);
+          if (bomb.y >= gy || bomb.y > MAP_H) {
+            spawnExplosion(bomb.x, Math.min(bomb.y, gy));
+            exploded = true;
+            for (let ti = state.targets.length - 1; ti >= 0; ti--) {
+              const t = state.targets[ti];
+              if (Math.abs(bomb.x - t.x) <= 16 && Math.abs(gy - groundYAt(t.x)) <= 16) {
+                awardTarget(ti);
+              }
+            }
+          }
+        } else if (!exploded && (bomb.x < 0 || bomb.x > MAP_W || bomb.y < -40)) {
+          state.bombs_.splice(i, 1);
+          continue;
+        }
+        if (exploded) state.bombs_.splice(i, 1);
+      }
+    }
+
+    // Enemy shots are not spawned in chunk 1. If phase 2 pushes into ebullets
+    // they travel and can hit the player (airborne → falling, runway → crash).
+    function stepEBullets() {
+      for (let i = state.ebullets.length - 1; i >= 0; i--) {
+        const b = state.ebullets[i];
+        b.x += b.dx;
+        b.y += b.dy;
+        b.life--;
+        let dead = b.life <= 0 || b.y < 0 || b.y > MAP_H || b.x < 0 || b.x > MAP_W;
+        if (!dead && b.y >= groundYAt(b.x)) dead = true;
+        if (!dead && !state.crashed && !state.gameover &&
+            Math.hypot(b.x - state.x, b.y - state.y) < 8) {
+          dead = true;
+          if (state.landed) enterCrash();
+          else enterFalling();
+        }
+        if (dead) state.ebullets.splice(i, 1);
+      }
+    }
+
+    function stepParticles() {
+      for (let i = state.particles.length - 1; i >= 0; i--) {
+        const p = state.particles[i];
+        p.x += p.dx;
+        p.y += p.dy;
+        p.life--;
+        if (p.life <= 0) state.particles.splice(i, 1);
+      }
+    }
+
+    // Win when every enemy building is gone. Keep the score. Do not call resetGame().
+    function checkLevelWin() {
+      if (state.gameover) return;
+      for (let i = 0; i < state.targets.length; i++) {
+        if (state.targets[i].enemy) return;
+      }
+      state.score += state.planes * SCORE_LEFTOVER_PLANE;
+      state.gamenum += 1;
+      const keepScore = state.score;
+      const keepPlanes = state.planes;
+      const keepGame = state.gamenum;
+      const keepSound = state.soundOn;
+      const keepTesting = state.testing;
+      state.bullets = [];
+      state.ebullets = [];
+      state.bombs_ = [];
+      state.particles = [];
+      state.birds = [];
+      initTargets();
+      spawnEnemies();
+      initCritters();
+      parkAtHome(true);
+      state.score = keepScore;
+      state.planes = keepPlanes;
+      state.gamenum = keepGame;
+      state.soundOn = keepSound;
+      state.testing = keepTesting;
+      state.levelClears = (state.levelClears || 0) + 1;
+    }
+
+    function simTick() {
+      if (state.paused || state.gameover) return;
+      state.tickCount++;
+      pollEdges();
+      const frozen = stepCrash();
+      if (!frozen) stepPlane();
+      stepEnemies();
+      stepCritters();
+      stepBullets();
+      stepBombs();
+      stepGroundFire();
+      stepEBullets();
+      stepParticles();
+      checkLevelWin();
+      stepEngine();
+    }
+
+    function pollMeta() {
+      if (keys['KeyP'] && !state.pKeyHeld) {
+        state.pKeyHeld = true;
+        if (!state.gameover) state.paused = !state.paused;
+        stepEngine();
+      } else if (!keys['KeyP']) state.pKeyHeld = false;
+
+      if (keys['KeyS'] && !state.sKeyHeld) {
+        state.sKeyHeld = true;
+        state.soundOn = !state.soundOn;
+        stepEngine();
+      } else if (!keys['KeyS']) state.sKeyHeld = false;
+
+      if (state.gameover && keys['Enter'] && !state.enterHeld) {
+        state.enterHeld = true;
+        resetGame();
+      } else if (!keys['Enter']) state.enterHeld = false;
+    }
+
+    function render() {
+      ctx.imageSmoothingEnabled = false;
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+
+      let camX = Math.floor(state.x) - (CANVAS_W / 2);
+      if (camX < 0) camX = 0;
+      if (camX > MAP_W - CANVAS_W) camX = MAP_W - CANVAS_W;
+
+      ctx.fillStyle = '#0a0';
+      for (let sx = 0; sx < CANVAS_W; sx++) {
+        const gy = groundYAt(camX + sx);
+        if (gy < CANVAS_H) ctx.fillRect(sx, gy, 1, CANVAS_H - gy);
+      }
+
+      for (const t of state.targets) {
+        const sx = t.x - camX;
+        if (sx >= -4 && sx < CANVAS_W + 4) {
+          ctx.fillStyle = t.type === 2 ? '#f80' : (t.enemy ? '#fff' : '#a00');
+          ctx.fillRect(sx - 2, groundYAt(t.x) - 4, 5, 4);
+        }
+      }
+
+      for (const o of state.oxen) {
+        if (!o.alive) continue;
+        const sx = Math.floor(o.x) - camX;
+        if (sx >= -8 && sx < CANVAS_W + 8) {
+          ctx.fillStyle = '#fff';
+          ctx.fillRect(sx - 4, Math.floor(o.y) - 2, 8, 4);
+          ctx.fillStyle = '#f80';
+          ctx.fillRect(sx - 1, Math.floor(o.y) - 5, 2, 3);
+        }
+      }
+      for (const f of state.flocks) {
+        if (!f.alive) continue;
+        const sx = Math.floor(f.x) - camX;
+        if (sx >= -8 && sx < CANVAS_W + 8) {
+          ctx.fillStyle = '#fff';
+          ctx.fillRect(sx, Math.floor(f.y), 2, 2);
+          ctx.fillRect(sx + 4, Math.floor(f.y) - 2, 2, 2);
+          ctx.fillRect(sx - 3, Math.floor(f.y) + 1, 2, 2);
+        }
+      }
+      for (const b of state.birds) {
+        if (!b.alive) continue;
+        drawDot(b.x - camX, b.y, '#fff', 2);
+      }
+      for (const e of state.eplanes) {
+        if (e.dead) continue;
+        const sx = Math.floor(e.x) - camX;
+        if (sx >= -8 && sx < CANVAS_W + 8) {
+          ctx.fillStyle = e.crashed ? '#fff' : '#f0f';
+          ctx.fillRect(sx - 3, Math.floor(e.y) - 1, 7, 3);
+        }
+      }
+
+      if (!state.crashed && !state.gameover) {
+        drawPlaneSprite(Math.floor(state.x) - camX, Math.floor(state.y), state.angle, state.flipping);
+      }
+
+      ctx.fillStyle = '#ff0';
+      for (const b of state.bullets) drawDot(b.x - camX, b.y, '#ff0', 1);
+      for (const b of state.ebullets) drawDot(b.x - camX, b.y, '#f6f', 1);
+      for (const bomb of state.bombs_) drawDot(bomb.x - camX, bomb.y, '#f00', 2);
+      for (const p of state.particles) drawDot(p.x - camX, p.y, p.color, 1);
+
+      if (state.gameover) overlayText('GAME OVER', 'ENTER TO RESTART');
+      else if (state.paused) overlayText('PAUSED', '');
+
+      const fuelPct = Math.max(0, Math.round(state.fuel / MAX_FUEL * 100));
+      const bombPct = Math.round(state.bombs / MAX_BOMBS * 100);
+      document.getElementById('score').textContent = state.score;
+      document.getElementById('fuel').textContent = Math.max(0, Math.ceil(state.fuel));
+      document.getElementById('bombs').textContent = state.bombs;
+      document.getElementById('rounds').textContent = state.rounds;
+      document.getElementById('thr').textContent = state.accel;
+      document.getElementById('planes').textContent = state.planes;
+      document.getElementById('level').textContent = state.gamenum + 1;
+      const snd = document.getElementById('snd');
+      snd.textContent = state.soundOn ? 'SND' : 'MUTE';
+      snd.style.color = state.soundOn ? '#3f3' : '#666';
+      document.getElementById('fuelGauge').style.width = fuelPct + '%';
+      document.getElementById('bombGauge').style.width = bombPct + '%';
+      let msg = '';
+      if (state.gameover) msg = 'GAME OVER — ENTER';
+      else if (state.paused) msg = 'PAUSED';
+      else if (state.bailed) msg = 'BAILED';
+      else if (state.falling) msg = 'FALLING';
+      else if (state.stalled) msg = 'STALL';
+      else if (state.autopilot) msg = 'AUTO';
+      else if (state.landed) msg = 'RUNWAY';
+      state.msg = msg;
+      document.getElementById('msg').textContent = msg;
+    }
+
+    function drawDot(sx, sy, color, size) {
+      if (sx < -2 || sx >= CANVAS_W + 2) return;
+      ctx.fillStyle = color;
+      ctx.fillRect(Math.floor(sx), Math.floor(sy), size, size);
+    }
+
+    function drawPlaneSprite(sx, sy, angle, flipped) {
+      ctx.fillStyle = flipped ? '#f80' : '#0ff';
+      ctx.fillRect(sx - 3, sy - 1, 7, 3);
+      const nx = sx + Math.round(cosComp(angle) * 7);
+      const ny = sy + Math.round(-sinComp(angle) * 7);
+      ctx.fillRect(nx - 1, ny - 1, 3, 3);
+    }
+
+    function overlayText(a, b) {
+      ctx.fillStyle = '#fff';
+      ctx.font = '12px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(a, CANVAS_W / 2, CANVAS_H / 2 - 4);
+      if (b) ctx.fillText(b, CANVAS_W / 2, CANVAS_H / 2 + 12);
+      ctx.textAlign = 'left';
+    }
+
+    function gameLoop(timestamp) {
+      if (state.testing) return;
+      if (typeof timestamp !== 'number') timestamp = performance.now();
+      pollMeta();
+      if (!state.paused && !state.gameover) {
+        const prev = state.lastTick;
+        state.lastTick = timestamp;
+        const dt = prev == null ? 0 : timestamp - prev;
+        state.tickAcc += dt;
+        if (state.tickAcc >= 100) {
+          simTick();
+          // One tick this frame. Cap the leftover so a long pause can't
+          // leave the accumulator high enough to run every frame forever.
+          state.tickAcc = Math.min(state.tickAcc - 100, 100);
+        }
+      } else {
+        state.lastTick = timestamp;
+      }
+      stepEngine();
+      render();
+      requestAnimationFrame(gameLoop);
+    }
+
+    const canvas = document.getElementById('c');
+    const ctx = canvas.getContext('2d');
+    canvas.width = CANVAS_W;
+    canvas.height = CANVAS_H;
+
+    const keys = {};
+    window.addEventListener('keydown', e => {
+      keys[e.code] = true;
+      if (e.code === 'Space' || e.code === 'Enter') e.preventDefault();
+    });
+    window.addEventListener('keyup', e => { keys[e.code] = false; });
+
+    initTerrain();
+    initTargets();
+    spawnEnemies();
+    initCritters();
+    parkAtHome(true);
+    globalThis.state = state;
+    globalThis.keys = keys;
+    requestAnimationFrame(gameLoop);
+  </script>
+</body>
+</html>
