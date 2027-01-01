@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Sopwith - Web Remake</title>
+  <!-- difficulty-tune:2027-01-01 nose-guns hits=gamenum+2 parked-ai -->
   <style>
     html, body { margin: 0; height: 100%; background: #000; }
     body { display: flex; align-items: center; justify-content: center; overflow: hidden; font-family: sans-serif; }
@@ -382,7 +383,11 @@
     }
 
     function targetHitCount() {
-      return TARG_HIT_COUNT * (state.gamenum + 1);
+      // swcollsn.c: a shot adds TARGHITCOUNT (10). The building stands while
+      // hitcount <= 10*(gamenum+1), so it dies on shot (gamenum+2).
+      // A bomb is not a shot and still destroys the building outright.
+      // The old 10*(gamenum+1) counter made every building 5x too tough.
+      return state.gamenum + 2;
     }
 
     // sintab is sin*256. Original COS is sintab[angle+4]. Screen y grows downward.
@@ -697,7 +702,14 @@
     }
 
     function spawnEnemies() {
-      state.eplanes = ENEMY_DEFS.map(makeEnemy);
+      // initpln parks every plane on its pad. Spawning them already at
+      // minSpeed made the computer "too quick": they were in the fight
+      // before they had taken off.
+      state.eplanes = ENEMY_DEFS.map(def => {
+        const e = makeEnemy(def);
+        parkEnemy(e);
+        return e;
+      });
     }
 
     function enemyHomeY(e) {
@@ -817,27 +829,59 @@
       return dx * dx + dy * dy <= NEAR_DIST * NEAR_DIST;
     }
 
+    // swinit.c isrange: a target shot is dropped when the lead point is
+    // more than 100px to the side, or about 66px above (dy is stretched 3/2).
+    // targrnge still gates the level; this is the extra hard cap initshot applies.
+    function aimedShotReaches(dx, dy) {
+      const adx = Math.abs(dx);
+      let ady = Math.abs(dy) | 0;
+      ady += ady >> 1;
+      return adx <= 100 && ady <= 100;
+    }
+
+    function noseShotSpeed(speed) {
+      return (speed || 0) + bulletSpeed();
+    }
+
+    // swauto.c shoot(): fire only when a bullet along the current nose would
+    // meet the player inside BULLIFE. It does not home onto a lead point.
+    // Straight flight into that line is how the original gets you; a turn is not.
+    function noseShotWouldHit(e) {
+      if (!playerThreat()) return false;
+      const spd = noseShotSpeed(e.speed);
+      let bx = e.x + cosComp(e.angle) * 8;
+      let by = e.y - sinComp(e.angle) * 8;
+      const bdx = cosComp(e.angle) * spd;
+      const bdy = -sinComp(e.angle) * spd;
+      let px = state.x;
+      let py = state.y;
+      let rprev = NEAR_DIST * NEAR_DIST;
+      for (let i = 0; i < BUL_LIFE; i++) {
+        bx += bdx;
+        by += bdy;
+        px += state.dx;
+        py += state.dy;
+        const dx = bx - px;
+        const dy = by - py;
+        if (dx * dx + dy * dy < 64) return true;
+        const r = dx * dx + dy * dy;
+        if (r > rprev) return false;
+        rprev = r;
+      }
+      return false;
+    }
+
     function maybeEnemyShot(e) {
       if (e.rounds <= 0 || e.landed || e.stalled || e.falling || e.crashed) return;
-      const tx = state.x + state.dx * 4;
-      const ty = state.y + state.dy * 4;
-      const dx = tx - e.x;
-      const dy = ty - e.y;
-      const dist = Math.hypot(dx, dy);
-      if (dist < 12 || dist > NEAR_DIST) return;
-      const want = Math.atan2(-dy, dx === 0 ? 1 : dx);
-      let desired = Math.round(want / (Math.PI * 2) * 16) % 16;
-      if (desired < 0) desired += 16;
-      const diff = Math.min((desired - e.angle + 16) % 16, (e.angle - desired + 16) % 16);
-      if (diff > 2) return;
+      if (!noseShotWouldHit(e)) return;
       e.rounds--;
       state.enemyShots++;
-      const bspeed = bulletSpeed();
+      const spd = noseShotSpeed(e.speed);
       state.ebullets.push({
         x: e.x + cosComp(e.angle) * 8,
         y: e.y - sinComp(e.angle) * 8,
-        dx: dx / dist * bspeed,
-        dy: dy / dist * bspeed,
+        dx: cosComp(e.angle) * spd,
+        dy: -sinComp(e.angle) * spd,
         life: BUL_LIFE,
       });
       sfx('gun');
@@ -1058,11 +1102,13 @@
             !state.crashed && !state.gameover && !state.bailed && !state.falling) {
           const s = balloonScreen(b);
           if (state.y > s.y) {
-            const dx = state.x - s.x;
-            const dy = state.y - s.y;
+            const dx = (state.x + state.dx * 4) - s.x;
+            const dy = (state.y + state.dy * 4) - s.y;
             const range = targetRangePx();
-            const r2 = dx * dx + dy * dy;
-            if (r2 >= 1 && r2 < range * range) {
+            const rdx = state.x - s.x;
+            const rdy = state.y - s.y;
+            const r2 = rdx * rdx + rdy * rdy;
+            if (r2 >= 1 && r2 < range * range && aimedShotReaches(dx, dy)) {
               const dist = Math.hypot(dx, dy);
               const bspeed = bulletSpeed();
               state.ebullets.push({
@@ -1231,7 +1277,7 @@
         const leadY = state.y + state.dy * 4;
         const dx = leadX - t.x;
         const dy = leadY - ty;
-        if (Math.abs(dx) > 100 || Math.abs(dy) > 100) continue;
+        if (!aimedShotReaches(dx, dy)) continue;
         const rdx = state.x - t.x;
         const rdy = state.y - ty;
         const r2 = rdx * rdx + rdy * rdy;
@@ -1510,15 +1556,17 @@
       state.escHeld = !!keys['Escape'];
 
       const canFire = !state.crashed && !state.falling && !state.bailed && !state.gameover;
-      // Nose spawn. The spec's (8,-8) is y-up center alignment, not "8px above" on screen.
+      // Nose spawn. initshot(NULL): speed is plane speed + BULSPEED, along the nose.
+      // Parked speed is 0, so a runway shot stays at bulletSpeed() alone.
       if (canFire && keys['Space'] && state.rounds > 0) {
         state.rounds--;
         const c = cosComp(state.angle), s = sinComp(state.angle);
+        const shot = state.speed + bulletSpeed();
         state.bullets.push({
           x: state.x + c * 8,
           y: state.y - s * 8,
-          dx: c * bulletSpeed(),
-          dy: -s * bulletSpeed(),
+          dx: c * shot,
+          dy: -s * shot,
           life: BUL_LIFE,
         });
         sfx('gun');

@@ -4,16 +4,16 @@ A web-based remake of the classic 1984/1985 Sopwith biplane game. One self-conta
 
 ## Status
 
-**Chunks 1–4 complete, phase-3 fidelity pass, phase-4 CGA look, 2026-12-31.** A title card waits for a key. You then start parked on the home runway (x=1270). Throttle or elevator takes off. Destroy every enemy building and every observation balloon to advance. The level counter never ends; planes get faster and buildings take more hits.
+**Chunks 1–4 complete, phase-3 fidelity, phase-4 CGA look, phase-5 difficulty tune (2027-01-01).** A title card waits for a key. You then start parked on the home runway (x=1270). Throttle or elevator takes off. Destroy every enemy building and every observation balloon to advance. The level counter never ends; planes get faster and buildings take one more bullet hit each level.
 
 ## Features
 
 - 16-angle flight. Speed chases min + throttle + gravity every 4th tick. Full throttle holds a vertical climb.
 - Parked runway (speed 0, no fuel burn). H flies home and parks. Fuel, rounds, and bombs crawl back (`max/100` per tick, bombs +1 every 20th tick). A new plane still starts full.
-- Guns (200), bombs (5), fuel (9000). Out of fuel falls. Five crashes ends the game. Enter restarts.
+- Guns (200), bombs (5), fuel (9000). A bullet's speed is the plane's speed plus `10 + level` (original `initshot`). Out of fuel falls. Five crashes ends the game. Enter restarts.
 - A stall starts at angle 14 and rocks 14 ↔ 10, flipping orientation every 6 ticks, until speed is back to minimum. Bail-out (Escape) drifts down; near home it parks instead of costing a plane.
-- 3 computer planes (588 / 1720 / 2456). They cruise their territory, attack when you are airborne nearby, and fly home to refuel. Same physics as the player. No kamikaze mode — 1984 autopilot is cruise / attack / home, and "kamikaze into the ground" was a bug note, not a behavior.
-- Enemy buildings shoot back from level 2 on (shorter range early, 150px from level 7). Level 1 is `gamenum` 0 and does not shoot.
+- 3 computer planes (588 / 1720 / 2456). They start parked on their own pads, launch when you are airborne inside their territory and within 150px, cruise otherwise, and fly home to refuel. Their guns fire along the nose, and only when that shot would actually meet you (`swauto.c` `shoot`), not as a homing burst. Same physics as the player. No kamikaze mode — 1984 autopilot is cruise / attack / home, and "kamikaze into the ground" was a bug note, not a behavior.
+- Enemy buildings shoot back from level 2 on (shorter range early). A shot is also dropped when the lead point is more than 100px aside or about 66px above, matching `isrange`. Level 1 is `gamenum` 0 and does not shoot.
 - Oxen (−200) and four bird flocks (−25, and −25 per scattered bird).
 - Shooting your own three buildings does not score.
 - Three observation balloons (750 / 1900 / 2300). They drift in place, are worth 100, die in one hit, and shoot only from level 2 on and only downward. They are not in the 1984 object table; motion and scoring follow the SDL balloon code. The level does not advance while one is up.
@@ -39,7 +39,7 @@ A web-based remake of the classic 1984/1985 Sopwith biplane game. One self-conta
 ## Technical
 
 - Canvas 320×200 (original `SCR_WDTH` / `SCR_HGHT`), map 3000×200, original ground profile. The 19px status bar is drawn on the bitmap (`SBAR_HGHT`). Hidden HTML nodes still mirror the gauges for tests. Collisions stay in world pixels.
-- 20 targets (3 friendly, 17 enemy) plus 3 balloons. Building hits are `10 * (level + 1)`. Balloons die in one hit.
+- 20 targets (3 friendly, 17 enemy) plus 3 balloons. A building dies on bullet hit number `level + 1` (`gamenum + 2`: 2 hits on level 1, then 3, 4, …). A bomb still destroys it in one hit. Balloons die in one hit.
 - Minimum speed is `4 + level`
 
 ## Running
