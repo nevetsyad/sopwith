@@ -4,11 +4,11 @@ A web-based remake of the classic 1984/1985 Sopwith biplane game. One self-conta
 
 ## Status
 
-**Chunks 1–4 complete, phase-3 fidelity, phase-4 CGA look, phase-5 difficulty tune (2027-01-01).** A title card waits for a key. You then start parked on the home runway (x=1270). Throttle or elevator takes off. Destroy every enemy building and every observation balloon to advance. The level counter never ends; planes get faster and buildings take one more bullet hit each level.
+**Chunks 1–4 complete, phase-3 fidelity, phase-4 CGA look, phase-5 difficulty tune (2027-01-01), slower-feel tick (150ms).** A title card waits for a key. You then start parked on the home runway (x=1270). Throttle or elevator takes off. Destroy every enemy building and every observation balloon to advance. The level counter never ends; planes get faster and buildings take one more bullet hit each level.
 
 ## Features
 
-- 16-angle flight. Speed chases min + throttle + gravity every 4th tick. Full throttle holds a vertical climb.
+- 16-angle flight. Speed chases min + throttle + gravity every 4th tick. Full throttle holds a vertical climb. Each move is 150ms of real time (the source clock is 100ms) so there is longer to react. Pixels per move are unchanged. The picture is redrawn every display frame and glides between moves; the 16 poses still change on the tick.
 - Parked runway (speed 0, no fuel burn). H flies home and parks. Fuel, rounds, and bombs crawl back (`max/100` per tick, bombs +1 every 20th tick). A new plane still starts full.
 - Guns (200), bombs (5), fuel (9000). A bullet's speed is the plane's speed plus `10 + level` (original `initshot`). Out of fuel falls. Five crashes ends the game. Enter restarts.
 - A stall starts at angle 14 and rocks 14 ↔ 10, flipping orientation every 6 ticks, until speed is back to minimum. Bail-out (Escape) drifts down; near home it parks instead of costing a plane.
@@ -38,7 +38,7 @@ A web-based remake of the classic 1984/1985 Sopwith biplane game. One self-conta
 
 ## Technical
 
-- Canvas 320×200 (original `SCR_WDTH` / `SCR_HGHT`), map 3000×200, original ground profile. The 19px status bar is drawn on the bitmap (`SBAR_HGHT`). Hidden HTML nodes still mirror the gauges for tests. Collisions stay in world pixels.
+- Canvas 320×200 (original `SCR_WDTH` / `SCR_HGHT`), map 3000×200, original ground profile. The 19px status bar is drawn on the bitmap (`SBAR_HGHT`). Hidden HTML nodes still mirror the gauges for tests. Collisions stay in world pixels, on the 150ms tick. Fuel per pixel is still 1 at level flight (`burn == speed`), and the gun still fires once per tick, so a longer second does not add range or extra shots along a pass.
 - 20 targets (3 friendly, 17 enemy) plus 3 balloons. A building dies on bullet hit number `level + 1` (`gamenum + 2`: 2 hits on level 1, then 3, 4, …). A bomb still destroys it in one hit. Balloons die in one hit.
 - Minimum speed is `4 + level`
 

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Sopwith - Web Remake</title>
-  <!-- difficulty-tune:2027-01-01 nose-guns hits=gamenum+2 parked-ai -->
+  <!-- difficulty-tune:2027-01-01 nose-guns hits=gamenum+2 parked-ai; speed-feel:2027-01-01 tick=150ms fuel-per-px=1 shots-per-distance unchanged -->
   <style>
     html, body { margin: 0; height: 100%; background: #000; }
     body { display: flex; align-items: center; justify-content: center; overflow: hidden; font-family: sans-serif; }
@@ -46,6 +46,13 @@
     // ============ CORE GAME STATE ============
     const CANVAS_W = 320; // SCR_WDTH. Map and collisions stay in world pixels.
     const CANVAS_H = 200;
+    // One original move, stretched on the wall clock. Source FPS is 10 (100ms).
+    // 150ms is 1.5x that, so a pass takes longer without changing px/tick.
+    // Fuel burn is `speed` per tick and level flight moves `speed` pixels per
+    // tick, so a tank still covers 9000px. Guns and the AI still act once per
+    // tick, so shots per distance stay the phase-5 game. Only human reaction
+    // time grows. Do not scale bullet px/tick up: that would spend the extra time.
+    const TICK_MS = 150;
     const MAP_W = 3000;
     const MAP_H = 200;
 
@@ -2158,6 +2165,33 @@
       document.getElementById('msg').textContent = msg;
     }
 
+    // Paint at display rate. Logic stays on TICK_MS. Between ticks, glide
+    // along this tick's dx/dy so a 150ms step is not a slideshow. The 16
+    // poses stay on the tick: in-between angles were not in the CGA set.
+    // Tests draw the sim position (blend 0) so canvas checks stay exact.
+    function motionBlend() {
+      if (state.testing || state.paused || state.gameover) return 0;
+      const a = state.tickAcc / TICK_MS;
+      if (!(a > 0)) return 0;
+      return a > 1 ? 1 : a;
+    }
+
+    function shownX(x, dx, wrap) {
+      const t = motionBlend();
+      if (!t || !dx) return x;
+      let n = x + dx * t;
+      if (!wrap) return n;
+      n %= MAP_W;
+      if (n < 0) n += MAP_W;
+      return n;
+    }
+
+    function shownY(y, dy) {
+      const t = motionBlend();
+      if (!t || !dy) return y;
+      return y + dy * t;
+    }
+
     function render() {
       ctx.imageSmoothingEnabled = false;
       updateHudDom();
@@ -2168,7 +2202,9 @@
       ctx.fillStyle = '#000';
       ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
 
-      let camX = Math.floor(state.x) - (CANVAS_W / 2);
+      const playerX = shownX(state.x, state.dx, true);
+      const playerY = shownY(state.y, state.dy);
+      let camX = Math.floor(playerX) - (CANVAS_W / 2);
       if (camX < 0) camX = 0;
       if (camX > MAP_W - CANVAS_W) camX = MAP_W - CANVAS_W;
 
@@ -2198,31 +2234,33 @@
       }
       for (const f of state.flocks) {
         if (!f.alive) continue;
-        const sx = Math.floor(f.x) - camX;
+        const sx = Math.floor(shownX(f.x, f.dx, false)) - camX;
         if (sx >= -12 && sx < CANVAS_W + 12) drawFlock(sx, Math.floor(f.y));
       }
       for (const b of state.birds) {
         if (!b.alive) continue;
-        drawBird(b.x - camX, b.y);
+        drawBird(shownX(b.x, b.dx, false) - camX, shownY(b.y, b.dy));
       }
       for (const e of state.eplanes) {
         if (e.dead) continue;
-        const sx = Math.floor(e.x) - camX;
+        const ex = shownX(e.x, e.dx, true);
+        const ey = shownY(e.y, e.dy);
+        const sx = Math.floor(ex) - camX;
         if (sx < -20 || sx >= CANVAS_W + 20) continue;
-        if (e.crashed) drawPlaneSprite(sx, Math.floor(e.y), (e.crashCount * 2) & 15, false, true, true);
-        else drawPlaneSprite(sx, Math.floor(e.y), e.angle, e.flipping, true, false);
+        if (e.crashed) drawPlaneSprite(sx, Math.floor(ey), (e.crashCount * 2) & 15, false, true, true);
+        else drawPlaneSprite(sx, Math.floor(ey), e.angle, e.flipping, true, false);
       }
 
       if (state.crashed) {
-        drawPlaneSprite(Math.floor(state.x) - camX, Math.floor(state.y), (state.crashCount * 2) & 15, false, false, true);
+        drawPlaneSprite(Math.floor(playerX) - camX, Math.floor(playerY), (state.crashCount * 2) & 15, false, false, true);
       } else if (!state.gameover) {
-        drawPlaneSprite(Math.floor(state.x) - camX, Math.floor(state.y), state.angle, state.flipping, false, false);
+        drawPlaneSprite(Math.floor(playerX) - camX, Math.floor(playerY), state.angle, state.flipping, false, false);
       }
 
-      for (const b of state.bullets) drawDot(b.x - camX, b.y, CGA[3], 1);
-      for (const b of state.ebullets) drawDot(b.x - camX, b.y, CGA[2], 1);
-      for (const bomb of state.bombs_) drawBomb(bomb.x - camX, bomb.y);
-      for (const p of state.particles) drawDot(p.x - camX, p.y, p.color, 1);
+      for (const b of state.bullets) drawDot(shownX(b.x, b.dx, false) - camX, shownY(b.y, b.dy), CGA[3], 1);
+      for (const b of state.ebullets) drawDot(shownX(b.x, b.dx, false) - camX, shownY(b.y, b.dy), CGA[2], 1);
+      for (const bomb of state.bombs_) drawBomb(shownX(bomb.x, bomb.dx, false) - camX, shownY(bomb.y, bomb.dy));
+      for (const p of state.particles) drawDot(shownX(p.x, p.dx, false) - camX, shownY(p.y, p.dy), p.color, 1);
 
       drawStatusBar();
       if (state.gameover) {
@@ -2260,11 +2298,11 @@
         state.lastTick = timestamp;
         const dt = prev == null ? 0 : timestamp - prev;
         state.tickAcc += dt;
-        if (state.tickAcc >= 100) {
+        if (state.tickAcc >= TICK_MS) {
           simTick();
           // One tick this frame. Cap the leftover so a long pause can't
           // leave the accumulator high enough to run every frame forever.
-          state.tickAcc = Math.min(state.tickAcc - 100, 100);
+          state.tickAcc = Math.min(state.tickAcc - TICK_MS, TICK_MS);
         }
       } else {
         state.lastTick = timestamp;
@@ -2294,6 +2332,7 @@
     parkAtHome(true);
     globalThis.state = state;
     globalThis.keys = keys;
+    globalThis.TICK_MS = TICK_MS;
     requestAnimationFrame(gameLoop);
   </script>
 </body>
