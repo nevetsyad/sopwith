@@ -4,7 +4,7 @@ A web-based remake of the classic 1984/1985 Sopwith biplane game. One self-conta
 
 ## Status
 
-**Chunks 1–4 complete, phase-3 fidelity pass 2026-12-31.** You start parked on the home runway (x=1270). Throttle or elevator takes off. Destroy every enemy building and every observation balloon to advance. The level counter never ends; planes get faster and buildings take more hits.
+**Chunks 1–4 complete, phase-3 fidelity pass, phase-4 CGA look, 2026-12-31.** A title card waits for a key. You then start parked on the home runway (x=1270). Throttle or elevator takes off. Destroy every enemy building and every observation balloon to advance. The level counter never ends; planes get faster and buildings take more hits.
 
 ## Features
 
@@ -18,7 +18,8 @@ A web-based remake of the classic 1984/1985 Sopwith biplane game. One self-conta
 - Shooting your own three buildings does not score.
 - Three observation balloons (750 / 1900 / 2300). They drift in place, are worth 100, die in one hit, and shoot only from level 2 on and only downward. They are not in the 1984 object table; motion and scoring follow the SDL balloon code. The level does not advance while one is up.
 - Clearing the enemy buildings and balloons adds 25 points per plane you still have, keeps the score, and starts the next level.
-- Sound (S): synthesized gun, bomb, crash, and an engine drone whose pitch follows speed. No external audio files.
+- Sound (S): square-wave PC-speaker style gun, bomb, crash, and an engine drone whose pitch follows speed. No samples.
+- CGA 1 colors only (black, cyan, magenta, white). Sopwith 1 solid white ground, black sky. Your plane is a cyan fuselage with magenta wings; the computer's is the swap. A 19px gauge bar on the bitmap shows lives, fuel, bombs, rounds, level, and score. Chunky title, level-clear, and game-over text.
 - Touching the ground without H crashes, including on your own runway. That matches `tstcrash` / `crashpln`. Only autopilot (or a bail-out near home) parks.
 
 ## Controls
@@ -37,7 +38,7 @@ A web-based remake of the classic 1984/1985 Sopwith biplane game. One self-conta
 
 ## Technical
 
-- Canvas 320×200 (original `SCR_WDTH` / `SCR_HGHT`), map 3000×200, original ground profile. The status bar stays an HTML overlay so the playfield height stays 200.
+- Canvas 320×200 (original `SCR_WDTH` / `SCR_HGHT`), map 3000×200, original ground profile. The 19px status bar is drawn on the bitmap (`SBAR_HGHT`). Hidden HTML nodes still mirror the gauges for tests. Collisions stay in world pixels.
 - 20 targets (3 friendly, 17 enemy) plus 3 balloons. Building hits are `10 * (level + 1)`. Balloons die in one hit.
 - Minimum speed is `4 + level`
 

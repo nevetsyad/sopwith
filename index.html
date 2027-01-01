@@ -9,17 +9,16 @@
     body { display: flex; align-items: center; justify-content: center; overflow: hidden; font-family: sans-serif; }
     #stage { position: relative; width: min(96vw, calc(96vh * 320 / 200)); aspect-ratio: 320 / 200; background: #000; }
     canvas { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
+    /* Gauges are painted on the bitmap, like SBAR_HGHT. Nodes stay for tests. */
     #ui {
-      position: absolute; left: 0; right: 0; bottom: 0; pointer-events: none; color: #fff;
-      display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center;
-      padding: 4px 8px; background: rgba(0,0,0,0.72); font: 12px/1.3 sans-serif;
+      position: absolute; left: 0; top: 0; width: 1px; height: 1px;
+      overflow: hidden; opacity: 0; pointer-events: none;
     }
-    .hud b { color: #0ff; font-weight: 700; }
-    .gauge { display: inline-block; width: 72px; height: 8px; background: #111; border: 1px solid #6cf; vertical-align: middle; }
-    .gauge > div { height: 100%; width: 0; background: #3f3; }
-    #bombGauge { background: #f80; }
-    #msg { color: #ff6; font-weight: 700; }
-    #controls { flex-basis: 100%; color: #bbb; font-size: 11px; }
+    .gauge { display: inline-block; width: 72px; height: 8px; background: #111; border: 1px solid #0ff; vertical-align: middle; }
+    .gauge > div { height: 100%; width: 0; background: #0ff; }
+    #bombGauge { background: #f0f; }
+    #msg { color: #fff; font-weight: 700; }
+    #controls { display: none; }
   </style>
 </head>
 <body>
@@ -326,6 +325,8 @@
       paused: false,
       soundOn: true,
       testing: false,
+      title: true,
+      bannerTicks: 0,
       flipping: false,
       angle: 0,
       ob_angle: 0,
@@ -516,16 +517,18 @@
       spawnExplosion(state.x, state.y);
     }
 
+    // CGA burst: white and cyan, fixed spokes. No Math.random (headless stays put).
     function spawnExplosion(x, y) {
       sfx('crash');
-      for (let i = 0; i < 8; i++) {
+      const dirs = [[2, 0], [-2, 0], [0, 2], [0, -2], [2, 2], [-2, 2], [2, -2], [-2, -2]];
+      for (let i = 0; i < dirs.length; i++) {
         state.particles.push({
           x: x,
           y: y,
-          dx: (Math.random() - 0.5) * 4,
-          dy: (Math.random() - 0.5) * 4,
-          life: 10 + Math.random() * 5,
-          color: Math.random() > 0.5 ? '#0ff' : '#f0f',
+          dx: dirs[i][0],
+          dy: dirs[i][1],
+          life: 12,
+          color: i % 2 ? '#fff' : '#0ff',
         });
       }
     }
@@ -580,6 +583,8 @@
       state.lastSfx = '';
       state.enemyShots = 0;
       state.engineOn = false;
+      state.title = false;
+      state.bannerTicks = 0;
       initTerrain();
       initTargets();
       spawnEnemies();
@@ -1495,6 +1500,15 @@
       state.bEdge = !!(keys['KeyB'] && !state.bKeyHeld);
       state.bKeyHeld = !!keys['KeyB'];
 
+      // Escape starts the existing bail drift. The key edge was missing; stepBail was not.
+      if (keys['Escape'] && !state.escHeld && !state.landed && !state.crashed &&
+          !state.gameover && !state.bailed && !state.falling) {
+        state.bailed = true;
+        state.autopilot = false;
+        state.stalled = false;
+      }
+      state.escHeld = !!keys['Escape'];
+
       const canFire = !state.crashed && !state.falling && !state.bailed && !state.gameover;
       // Nose spawn. The spec's (8,-8) is y-up center alignment, not "8px above" on screen.
       if (canFire && keys['Space'] && state.rounds > 0) {
@@ -1594,7 +1608,7 @@
         audio.gunTick = state.tickCount;
         tone(ctx, 1600, 0.035, 'square', 0.06);
       } else if (kind === 'bomb') {
-        tone(ctx, 140, 0.18, 'sawtooth', 0.1);
+        tone(ctx, 110, 0.16, 'square', 0.08);
       } else if (kind === 'crash') {
         noiseBurst(ctx, 0.28);
         tone(ctx, 90, 0.22, 'square', 0.07);
@@ -1618,7 +1632,7 @@
       if (!audio.engine) {
         const o = ctx.createOscillator();
         const g = ctx.createGain();
-        o.type = 'sawtooth';
+        o.type = 'square'; // PC speaker, not a sampled engine
         g.gain.value = 0.025;
         o.frequency.value = 80;
         o.connect(g);
@@ -1779,11 +1793,15 @@
       state.soundOn = keepSound;
       state.testing = keepTesting;
       state.levelClears = (state.levelClears || 0) + 1;
+      state.bannerTicks = 40;
     }
 
     function simTick() {
       if (state.paused || state.gameover) return;
       state.tickCount++;
+      // Title holds the human game only. Tests set state.testing and keep ticking.
+      if (state.title && !state.testing) return;
+      if (state.bannerTicks > 0) state.bannerTicks--;
       pollEdges();
       const frozen = stepCrash();
       if (!frozen) stepPlane();
@@ -1818,90 +1836,253 @@
       } else if (!keys['Enter']) state.enterHeld = false;
     }
 
-    function render() {
-      ctx.imageSmoothingEnabled = false;
+    // CGA 1, sdl-sopwith video.c: black, cyan, magenta, white.
+    const CGA = ['#000', '#0ff', '#f0f', '#fff'];
+    // Side view, nose to the right. c = cyan fuselage, m = magenta wing, w = white.
+    // Asymmetric (fin up, wheel down) so a vertical flip reads as inverted.
+    const PLANE_ROWS = [
+      '..w.............',
+      '.www.......w....',
+      '.www......www...',
+      '..ww.....mm.....',
+      '..ww...mmmmmm...',
+      '....mmmmmmmmmmmm',
+      'wwcccccccwwccccw',
+      '....mmmmmmmmmmm.',
+      '..ww..mmmmm.....',
+      '.www....mm......',
+      '.ww.....ww......',
+      '..w......w......',
+      '................',
+      '................',
+      '................',
+      '................',
+    ];
+    // 5x7, five bits, high bit on the left. Chunkier than the browser sans.
+    const FONT = {
+      A: [0x0E,0x11,0x11,0x1F,0x11,0x11,0x11],
+      B: [0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E],
+      C: [0x0E,0x11,0x10,0x10,0x10,0x11,0x0E],
+      D: [0x1E,0x11,0x11,0x11,0x11,0x11,0x1E],
+      E: [0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F],
+      F: [0x1F,0x10,0x10,0x1E,0x10,0x10,0x10],
+      G: [0x0E,0x11,0x10,0x17,0x11,0x11,0x0F],
+      H: [0x11,0x11,0x11,0x1F,0x11,0x11,0x11],
+      I: [0x0E,0x04,0x04,0x04,0x04,0x04,0x0E],
+      J: [0x07,0x02,0x02,0x02,0x02,0x12,0x0C],
+      K: [0x11,0x12,0x14,0x18,0x14,0x12,0x11],
+      L: [0x10,0x10,0x10,0x10,0x10,0x10,0x1F],
+      M: [0x11,0x1B,0x15,0x15,0x11,0x11,0x11],
+      N: [0x11,0x19,0x15,0x13,0x11,0x11,0x11],
+      O: [0x0E,0x11,0x11,0x11,0x11,0x11,0x0E],
+      P: [0x1E,0x11,0x11,0x1E,0x10,0x10,0x10],
+      Q: [0x0E,0x11,0x11,0x11,0x15,0x12,0x0D],
+      R: [0x1E,0x11,0x11,0x1E,0x14,0x12,0x11],
+      S: [0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E],
+      T: [0x1F,0x04,0x04,0x04,0x04,0x04,0x04],
+      U: [0x11,0x11,0x11,0x11,0x11,0x11,0x0E],
+      V: [0x11,0x11,0x11,0x11,0x11,0x0A,0x04],
+      W: [0x11,0x11,0x11,0x15,0x15,0x1B,0x11],
+      X: [0x11,0x11,0x0A,0x04,0x0A,0x11,0x11],
+      Y: [0x11,0x11,0x0A,0x04,0x04,0x04,0x04],
+      Z: [0x1F,0x01,0x02,0x04,0x08,0x10,0x1F],
+      0: [0x0E,0x11,0x13,0x15,0x19,0x11,0x0E],
+      1: [0x04,0x0C,0x04,0x04,0x04,0x04,0x0E],
+      2: [0x0E,0x11,0x01,0x02,0x04,0x08,0x1F],
+      3: [0x1E,0x01,0x01,0x0E,0x01,0x01,0x1E],
+      4: [0x12,0x12,0x12,0x1F,0x02,0x02,0x02],
+      5: [0x1F,0x10,0x10,0x1E,0x01,0x01,0x1E],
+      6: [0x0E,0x10,0x10,0x1E,0x11,0x11,0x0E],
+      7: [0x1F,0x01,0x02,0x04,0x08,0x08,0x08],
+      8: [0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E],
+      9: [0x0E,0x11,0x11,0x0F,0x01,0x01,0x0E],
+      '-': [0x00,0x00,0x00,0x1F,0x00,0x00,0x00],
+      '.': [0x00,0x00,0x00,0x00,0x00,0x0C,0x0C],
+      '/': [0x01,0x01,0x02,0x04,0x08,0x10,0x10],
+      ' ': [0,0,0,0,0,0,0],
+    };
+
+    function glyphBits(ch) {
+      return FONT[ch] || FONT[ch && ch.toUpperCase()] || null;
+    }
+
+    function drawText(str, x, y, color, scale) {
+      const s = scale || 1;
+      ctx.fillStyle = color;
+      let cx = x;
+      for (let i = 0; i < str.length; i++) {
+        const bits = glyphBits(str[i]);
+        if (bits) {
+          for (let row = 0; row < 7; row++) {
+            const line = bits[row];
+            for (let col = 0; col < 5; col++) {
+              if (line & (1 << (4 - col))) ctx.fillRect(cx + col * s, y + row * s, s, s);
+            }
+          }
+        }
+        cx += 6 * s;
+      }
+    }
+
+    function drawTextCentered(str, y, color, scale) {
+      const s = scale || 1;
+      drawText(str, Math.round((CANVAS_W - str.length * 6 * s) / 2), y, color, s);
+    }
+
+    function blitStamp(rows, ox, oy, bodyColor) {
+      for (let row = 0; row < rows.length; row++) {
+        const line = rows[row];
+        for (let col = 0; col < line.length; col++) {
+          const ch = line[col];
+          if (ch === '.' || ch === ' ') continue;
+          ctx.fillStyle = ch === 'w' ? CGA[3] : (ch === 'm' ? CGA[2] : bodyColor);
+          ctx.fillRect(ox + col, oy + row, 1, 1);
+        }
+      }
+    }
+
+    // Hangar, factory, oil tank, tank. 'b' takes the faction color.
+    const BUILDING_ART = [
+      ['..wwwwww..', '.wbbbbbbw.', 'wbbbbbbbbw', 'wbbwwwwbbw', 'wbbw..wbbw', 'wwwwwwwwww'],
+      ['....ww....', '....bb....', '..wwwwww..', '.wbbbbbbw.', 'wbbbbbbbbw', 'wbbwwwwbbw', 'wwwwwwwwww'],
+      ['...www...', '..wbbbw..', '.wwbbbww.', 'wwbbbbbww', 'wwbbbbbww', '.wwwwwbw.', '..wwwww..'],
+      ['....w....', '...www...', '.wwbbbww.', 'wwwwwwwww', '.ww...ww.', '..w...w..'],
+    ];
+
+    function drawBuilding(sx, ground, type, enemy) {
+      const art = BUILDING_ART[type] || BUILDING_ART[0];
+      const w = art[0].length;
+      blitStamp(art, Math.round(sx - w / 2), Math.round(ground - art.length), enemy ? CGA[2] : CGA[1]);
+    }
+
+    function drawOx(sx, sy) {
+      blitStamp([
+        '..w..w..',
+        '.wwwwww.',
+        'wwwwwwww',
+        'w.wwww.w',
+        '..w..w..',
+      ], Math.round(sx - 4), Math.round(sy - 4), CGA[3]);
+    }
+
+    function drawFlock(sx, sy) {
+      ctx.fillStyle = CGA[3];
+      ctx.fillRect(sx, sy, 2, 1);
+      ctx.fillRect(sx + 3, sy, 1, 1);
+      ctx.fillRect(sx + 5, sy - 2, 2, 1);
+      ctx.fillRect(sx + 8, sy - 2, 1, 1);
+      ctx.fillRect(sx - 4, sy + 2, 2, 1);
+      ctx.fillRect(sx - 1, sy + 2, 1, 1);
+    }
+
+    function drawBird(sx, sy) {
+      ctx.fillStyle = CGA[3];
+      const x = Math.floor(sx), y = Math.floor(sy);
+      ctx.fillRect(x - 1, y, 1, 1);
+      ctx.fillRect(x + 1, y, 1, 1);
+      ctx.fillRect(x, y + 1, 1, 1);
+    }
+
+    function drawBalloon(sx, sy) {
+      blitStamp([
+        '..mmm..',
+        '.mwwwm.',
+        'mwwwwwm',
+        '.mwwwm.',
+        '..mmm..',
+        '...w...',
+        '..wbw..',
+      ], Math.round(sx - 3), Math.round(sy - 6), CGA[1]);
+    }
+
+    function drawBomb(sx, sy) {
+      blitStamp(['.m.', 'wm.', '.w.'], Math.floor(sx) - 1, Math.floor(sy) - 1, CGA[2]);
+    }
+
+    function planePixel(col, row, swapped, whiteOnly) {
+      const ch = PLANE_ROWS[row][col];
+      if (ch === '.' || ch === ' ') return 0;
+      if (whiteOnly) return 3;
+      if (ch === 'w') return 3;
+      if (ch === 'c') return swapped ? 2 : 1;
+      if (ch === 'm') return swapped ? 1 : 2;
+      return 0;
+    }
+
+    // Angle 0 faces right. Nose turns CCW as the angle index grows (screen y is down).
+    // Inverse map so diagonal poses stay filled instead of shearing into a streak.
+    function drawPlaneSprite(sx, sy, angle, flipped, swapped, whiteOnly) {
+      const c = cosComp(angle);
+      const s = sinComp(angle);
+      const n = PLANE_ROWS.length;
+      for (let dy = -11; dy <= 11; dy++) {
+        for (let dx = -11; dx <= 11; dx++) {
+          const x = c * dx - s * dy;
+          const y = s * dx + c * dy;
+          const col = Math.round(x + 7.5);
+          const rowF = Math.round(y + 7.5);
+          if (col < 0 || col >= n || rowF < 0 || rowF >= n) continue;
+          const srcRow = flipped ? (n - 1 - rowF) : rowF;
+          const color = planePixel(col, srcRow, swapped, whiteOnly);
+          if (!color) continue;
+          ctx.fillStyle = CGA[color];
+          ctx.fillRect(Math.round(sx + dx), Math.round(sy + dy), 1, 1);
+        }
+      }
+    }
+
+    function drawLifeIcon(x, y, on) {
+      ctx.fillStyle = on ? CGA[2] : '#222';
+      ctx.fillRect(x, y, 7, 1);
+      ctx.fillRect(x, y + 2, 7, 1);
+      ctx.fillStyle = on ? CGA[1] : '#222';
+      ctx.fillRect(x + 1, y + 1, 5, 1);
+    }
+
+    function drawStatusBar() {
+      const y0 = CANVAS_H - 19;
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, y0, CANVAS_W, 19);
+      ctx.fillStyle = CGA[1];
+      ctx.fillRect(0, y0, CANVAS_W, 1);
+      for (let i = 0; i < MAX_CRASH; i++) drawLifeIcon(2 + i * 9, y0 + 6, i < state.planes);
+      drawText('F', 50, y0 + 6, CGA[3], 1);
+      const fuelPct = Math.max(0, Math.min(1, state.fuel / MAX_FUEL));
+      ctx.fillStyle = '#222';
+      ctx.fillRect(58, y0 + 7, 60, 5);
+      ctx.fillStyle = CGA[1];
+      ctx.fillRect(58, y0 + 7, Math.round(60 * fuelPct), 5);
+      for (let i = 0; i < MAX_BOMBS; i++) {
+        ctx.fillStyle = i < state.bombs ? CGA[2] : '#222';
+        ctx.fillRect(124 + i * 5, y0 + 7, 3, 5);
+      }
+      drawText('R' + state.rounds, 152, y0 + 6, CGA[3], 1);
+      drawText('L' + (state.gamenum + 1), 200, y0 + 6, CGA[1], 1);
+      drawText(String(state.score), 230, y0 + 6, CGA[3], 1);
+      drawText(state.soundOn ? 'SND' : 'MUT', 284, y0 + 6, state.soundOn ? CGA[1] : '#444', 1);
+    }
+
+    function drawTitle() {
       ctx.fillStyle = '#000';
       ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
-
-      let camX = Math.floor(state.x) - (CANVAS_W / 2);
-      if (camX < 0) camX = 0;
-      if (camX > MAP_W - CANVAS_W) camX = MAP_W - CANVAS_W;
-
-      ctx.fillStyle = '#0a0';
-      for (let sx = 0; sx < CANVAS_W; sx++) {
-        const gy = groundYAt(camX + sx);
-        if (gy < CANVAS_H) ctx.fillRect(sx, gy, 1, CANVAS_H - gy);
+      ctx.fillStyle = '#fff';
+      for (let x = 0; x < CANVAS_W; x++) {
+        const h = 36 + Math.round(Math.sin(x / 26) * 6);
+        ctx.fillRect(x, CANVAS_H - h, 1, h);
       }
+      drawBuilding(78, CANVAS_H - 42, 3, true);
+      drawOx(130, CANVAS_H - 46);
+      drawPlaneSprite(236, 148, 0, false, false, false);
+      drawTextCentered('S O P W I T H', 24, CGA[3], 2);
+      drawTextCentered('1984 CGA REMAKE', 48, CGA[1], 1);
+      drawTextCentered('CYAN FUSELAGE  MAGENTA WINGS', 62, CGA[2], 1);
+      drawTextCentered('PRESS ANY KEY', 88, CGA[3], 1);
+      drawTextCentered('COMMA / SLASH NOSE    X Z SPEED', 112, CGA[1], 1);
+      drawTextCentered('SPACE GUN   B BOMB   H HOME   S SOUND', 124, CGA[1], 1);
+      drawStatusBar();
+    }
 
-      for (const t of state.targets) {
-        const sx = t.x - camX;
-        if (sx >= -4 && sx < CANVAS_W + 4) {
-          ctx.fillStyle = t.type === 2 ? '#f80' : (t.enemy ? '#fff' : '#a00');
-          ctx.fillRect(sx - 2, groundYAt(t.x) - 4, 5, 4);
-        }
-      }
-
-      for (const b of state.balloons) {
-        if (!b.alive) continue;
-        const s = balloonScreen(b);
-        const sx = Math.floor(s.x) - camX;
-        if (sx >= -12 && sx < CANVAS_W + 12) {
-          const sy = Math.floor(s.y);
-          ctx.fillStyle = '#fc8';
-          ctx.beginPath();
-          ctx.arc(sx, sy - 2, 5, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = '#fff';
-          ctx.fillRect(sx - 1, sy + 3, 2, 3);
-        }
-      }
-
-      for (const o of state.oxen) {
-        if (!o.alive) continue;
-        const sx = Math.floor(o.x) - camX;
-        if (sx >= -8 && sx < CANVAS_W + 8) {
-          ctx.fillStyle = '#fff';
-          ctx.fillRect(sx - 4, Math.floor(o.y) - 2, 8, 4);
-          ctx.fillStyle = '#f80';
-          ctx.fillRect(sx - 1, Math.floor(o.y) - 5, 2, 3);
-        }
-      }
-      for (const f of state.flocks) {
-        if (!f.alive) continue;
-        const sx = Math.floor(f.x) - camX;
-        if (sx >= -8 && sx < CANVAS_W + 8) {
-          ctx.fillStyle = '#fff';
-          ctx.fillRect(sx, Math.floor(f.y), 2, 2);
-          ctx.fillRect(sx + 4, Math.floor(f.y) - 2, 2, 2);
-          ctx.fillRect(sx - 3, Math.floor(f.y) + 1, 2, 2);
-        }
-      }
-      for (const b of state.birds) {
-        if (!b.alive) continue;
-        drawDot(b.x - camX, b.y, '#fff', 2);
-      }
-      for (const e of state.eplanes) {
-        if (e.dead) continue;
-        const sx = Math.floor(e.x) - camX;
-        if (sx >= -8 && sx < CANVAS_W + 8) {
-          ctx.fillStyle = e.crashed ? '#fff' : '#f0f';
-          ctx.fillRect(sx - 3, Math.floor(e.y) - 1, 7, 3);
-        }
-      }
-
-      if (!state.crashed && !state.gameover) {
-        drawPlaneSprite(Math.floor(state.x) - camX, Math.floor(state.y), state.angle, state.flipping);
-      }
-
-      ctx.fillStyle = '#ff0';
-      for (const b of state.bullets) drawDot(b.x - camX, b.y, '#ff0', 1);
-      for (const b of state.ebullets) drawDot(b.x - camX, b.y, '#f6f', 1);
-      for (const bomb of state.bombs_) drawDot(bomb.x - camX, bomb.y, '#f00', 2);
-      for (const p of state.particles) drawDot(p.x - camX, p.y, p.color, 1);
-
-      if (state.gameover) overlayText('GAME OVER', 'ENTER TO RESTART');
-      else if (state.paused) overlayText('PAUSED', '');
-
+    function updateHudDom() {
       const fuelPct = Math.max(0, Math.round(state.fuel / MAX_FUEL * 100));
       const bombPct = Math.round(state.bombs / MAX_BOMBS * 100);
       document.getElementById('score').textContent = state.score;
@@ -1913,11 +2094,12 @@
       document.getElementById('level').textContent = state.gamenum + 1;
       const snd = document.getElementById('snd');
       snd.textContent = state.soundOn ? 'SND' : 'MUTE';
-      snd.style.color = state.soundOn ? '#3f3' : '#666';
+      snd.style.color = state.soundOn ? '#0ff' : '#666';
       document.getElementById('fuelGauge').style.width = fuelPct + '%';
       document.getElementById('bombGauge').style.width = bombPct + '%';
       let msg = '';
-      if (state.gameover) msg = 'GAME OVER — ENTER';
+      if (state.title && !state.testing) msg = 'TITLE';
+      else if (state.gameover) msg = 'GAME OVER — ENTER';
       else if (state.paused) msg = 'PAUSED';
       else if (state.bailed) msg = 'BAILED';
       else if (state.falling) msg = 'FALLING';
@@ -1928,32 +2110,102 @@
       document.getElementById('msg').textContent = msg;
     }
 
+    function render() {
+      ctx.imageSmoothingEnabled = false;
+      updateHudDom();
+      if (state.title && !state.testing) {
+        drawTitle();
+        return;
+      }
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+
+      let camX = Math.floor(state.x) - (CANVAS_W / 2);
+      if (camX < 0) camX = 0;
+      if (camX > MAP_W - CANVAS_W) camX = MAP_W - CANVAS_W;
+
+      // Sopwith 1: solid white ground. Sky stays black. No per-territory tint.
+      ctx.fillStyle = '#fff';
+      for (let sx = 0; sx < CANVAS_W; sx++) {
+        const gy = groundYAt(camX + sx);
+        if (gy < CANVAS_H) ctx.fillRect(sx, gy, 1, CANVAS_H - gy);
+      }
+
+      for (const t of state.targets) {
+        const sx = t.x - camX;
+        if (sx >= -16 && sx < CANVAS_W + 16) drawBuilding(sx, groundYAt(t.x), t.type, t.enemy);
+      }
+
+      for (const b of state.balloons) {
+        if (!b.alive) continue;
+        const s = balloonScreen(b);
+        const sx = Math.floor(s.x) - camX;
+        if (sx >= -12 && sx < CANVAS_W + 12) drawBalloon(sx, Math.floor(s.y));
+      }
+
+      for (const o of state.oxen) {
+        if (!o.alive) continue;
+        const sx = Math.floor(o.x) - camX;
+        if (sx >= -12 && sx < CANVAS_W + 12) drawOx(sx, o.y);
+      }
+      for (const f of state.flocks) {
+        if (!f.alive) continue;
+        const sx = Math.floor(f.x) - camX;
+        if (sx >= -12 && sx < CANVAS_W + 12) drawFlock(sx, Math.floor(f.y));
+      }
+      for (const b of state.birds) {
+        if (!b.alive) continue;
+        drawBird(b.x - camX, b.y);
+      }
+      for (const e of state.eplanes) {
+        if (e.dead) continue;
+        const sx = Math.floor(e.x) - camX;
+        if (sx < -20 || sx >= CANVAS_W + 20) continue;
+        if (e.crashed) drawPlaneSprite(sx, Math.floor(e.y), (e.crashCount * 2) & 15, false, true, true);
+        else drawPlaneSprite(sx, Math.floor(e.y), e.angle, e.flipping, true, false);
+      }
+
+      if (state.crashed) {
+        drawPlaneSprite(Math.floor(state.x) - camX, Math.floor(state.y), (state.crashCount * 2) & 15, false, false, true);
+      } else if (!state.gameover) {
+        drawPlaneSprite(Math.floor(state.x) - camX, Math.floor(state.y), state.angle, state.flipping, false, false);
+      }
+
+      for (const b of state.bullets) drawDot(b.x - camX, b.y, CGA[3], 1);
+      for (const b of state.ebullets) drawDot(b.x - camX, b.y, CGA[2], 1);
+      for (const bomb of state.bombs_) drawBomb(bomb.x - camX, bomb.y);
+      for (const p of state.particles) drawDot(p.x - camX, p.y, p.color, 1);
+
+      drawStatusBar();
+      if (state.gameover) {
+        drawTextCentered('GAME OVER', 78, CGA[3], 2);
+        drawTextCentered('ENTER TO RESTART', 100, CGA[1], 1);
+      } else if (state.paused) {
+        drawTextCentered('PAUSED', 86, CGA[3], 2);
+      } else if (state.bannerTicks > 0) {
+        drawTextCentered('LEVEL CLEAR', 78, CGA[3], 2);
+      }
+    }
+
     function drawDot(sx, sy, color, size) {
       if (sx < -2 || sx >= CANVAS_W + 2) return;
       ctx.fillStyle = color;
       ctx.fillRect(Math.floor(sx), Math.floor(sy), size, size);
     }
 
-    function drawPlaneSprite(sx, sy, angle, flipped) {
-      ctx.fillStyle = flipped ? '#f80' : '#0ff';
-      ctx.fillRect(sx - 3, sy - 1, 7, 3);
-      const nx = sx + Math.round(cosComp(angle) * 7);
-      const ny = sy + Math.round(-sinComp(angle) * 7);
-      ctx.fillRect(nx - 1, ny - 1, 3, 3);
-    }
-
-    function overlayText(a, b) {
-      ctx.fillStyle = '#fff';
-      ctx.font = '12px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(a, CANVAS_W / 2, CANVAS_H / 2 - 4);
-      if (b) ctx.fillText(b, CANVAS_W / 2, CANVAS_H / 2 + 12);
-      ctx.textAlign = 'left';
-    }
-
     function gameLoop(timestamp) {
       if (state.testing) return;
       if (typeof timestamp !== 'number') timestamp = performance.now();
+      if (state.title) {
+        const pressed = Object.keys(keys).some(k => keys[k]);
+        if (!pressed) {
+          render();
+          requestAnimationFrame(gameLoop);
+          return;
+        }
+        state.title = false;
+        for (const k of Object.keys(keys)) keys[k] = false;
+      }
       pollMeta();
       if (!state.paused && !state.gameover) {
         const prev = state.lastTick;
