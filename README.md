@@ -4,22 +4,22 @@ A web-based remake of the classic 1984/1985 Sopwith biplane game. One self-conta
 
 ## Status
 
-**Chunks 1–4 complete, 2026-12-31.** You start parked on the home runway (x=1270). Throttle or elevator takes off. Destroy every enemy building to advance. The level counter never ends; planes get faster and buildings take more hits.
+**Chunks 1–4 complete, phase-3 fidelity pass 2026-12-31.** You start parked on the home runway (x=1270). Throttle or elevator takes off. Destroy every enemy building and every observation balloon to advance. The level counter never ends; planes get faster and buildings take more hits.
 
 ## Features
 
 - 16-angle flight. Speed chases min + throttle + gravity every 4th tick. Full throttle holds a vertical climb.
-- Parked runway (speed 0, no fuel burn). H flies home and parks. Instant refuel on the pad.
+- Parked runway (speed 0, no fuel burn). H flies home and parks. Fuel, rounds, and bombs crawl back (`max/100` per tick, bombs +1 every 20th tick). A new plane still starts full.
 - Guns (200), bombs (5), fuel (9000). Out of fuel falls. Five crashes ends the game. Enter restarts.
-- Stall locks the nose down. Bail-out (Escape) drifts down; near home it parks instead of costing a plane.
-- 3 computer planes (588 / 1720 / 2456). They cruise their territory, attack when you are airborne nearby, and fly home to refuel. Same physics as the player.
+- A stall starts at angle 14 and rocks 14 ↔ 10, flipping orientation every 6 ticks, until speed is back to minimum. Bail-out (Escape) drifts down; near home it parks instead of costing a plane.
+- 3 computer planes (588 / 1720 / 2456). They cruise their territory, attack when you are airborne nearby, and fly home to refuel. Same physics as the player. No kamikaze mode — 1984 autopilot is cruise / attack / home, and "kamikaze into the ground" was a bug note, not a behavior.
 - Enemy buildings shoot back from level 2 on (shorter range early, 150px from level 7). Level 1 is `gamenum` 0 and does not shoot.
 - Oxen (−200) and four bird flocks (−25, and −25 per scattered bird).
 - Shooting your own three buildings does not score.
-- Clearing the enemy buildings adds 25 points per plane you still have, keeps the score, and starts the next level.
+- Three observation balloons (750 / 1900 / 2300). They drift in place, are worth 100, die in one hit, and shoot only from level 2 on and only downward. They are not in the 1984 object table; motion and scoring follow the SDL balloon code. The level does not advance while one is up.
+- Clearing the enemy buildings and balloons adds 25 points per plane you still have, keeps the score, and starts the next level.
 - Sound (S): synthesized gun, bomb, crash, and an engine drone whose pitch follows speed. No external audio files.
-
-No balloons and no kamikaze runs — those are not in the 1984/85 game.
+- Touching the ground without H crashes, including on your own runway. That matches `tstcrash` / `crashpln`. Only autopilot (or a bail-out near home) parks.
 
 ## Controls
 
@@ -37,8 +37,8 @@ No balloons and no kamikaze runs — those are not in the 1984/85 game.
 
 ## Technical
 
-- Canvas 300×200, map 3000×200, original ground profile
-- 20 targets (3 friendly, 17 enemy). Hits are `10 * (level + 1)`
+- Canvas 320×200 (original `SCR_WDTH` / `SCR_HGHT`), map 3000×200, original ground profile. The status bar stays an HTML overlay so the playfield height stays 200.
+- 20 targets (3 friendly, 17 enemy) plus 3 balloons. Building hits are `10 * (level + 1)`. Balloons die in one hit.
 - Minimum speed is `4 + level`
 
 ## Running

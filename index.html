@@ -7,7 +7,7 @@
   <style>
     html, body { margin: 0; height: 100%; background: #000; }
     body { display: flex; align-items: center; justify-content: center; overflow: hidden; font-family: sans-serif; }
-    #stage { position: relative; width: min(96vw, calc(96vh * 3 / 2)); aspect-ratio: 3 / 2; background: #000; }
+    #stage { position: relative; width: min(96vw, calc(96vh * 320 / 200)); aspect-ratio: 320 / 200; background: #000; }
     canvas { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
     #ui {
       position: absolute; left: 0; right: 0; bottom: 0; pointer-events: none; color: #fff;
@@ -44,7 +44,7 @@
   </div>
   <script>
     // ============ CORE GAME STATE ============
-    const CANVAS_W = 300;
+    const CANVAS_W = 320; // SCR_WDTH. Map and collisions stay in world pixels.
     const CANVAS_H = 200;
     const MAP_W = 3000;
     const MAP_H = 200;
@@ -81,6 +81,12 @@
     const SCORE_OX = -200;
     const SCORE_CRASH = -200;
     const SCORE_LEFTOVER_PLANE = 25;
+    // swcollsn.c TargetDestroyed: balloon orient is 0, so the oil-tank 200
+    // does not apply. Same 100 as a normal building, and one hit kills it.
+    const SCORE_BALLOON = 100;
+    // Not in original_targets[]. Placed in open enemy sky so the SDL balloon
+    // mover, pistol, and win-count have something to run. See the phase-3 report.
+    const BALLOON_X = [750, 1900, 2300];
 
     // Gravity table (verified from source)
     const gravity = [0, -1, -2, -3, -4, -3, -2, -1, 0, 1, 2, 3, 4, 3, 2, 1];
@@ -347,6 +353,7 @@
       oxen: [],
       flocks: [],
       birds: [],
+      balloons: [],
       bombs_: [],
       particles: [],
       bombCounter: 0,
@@ -415,6 +422,27 @@
       return { x: HOME_X, y: groundYAt(HOME_X) - 13 };
     }
 
+    // swmove.c topup(): already-full stays put. max < 20 gains 1 every 20th
+    // tick (bombs). Otherwise gain max/100 per tick (fuel 90, rounds 2).
+    function topup(current, max) {
+      if (current >= max) return max;
+      let next = current;
+      if (max < 20) {
+        if ((state.tickCount % 20) === 0) next += 1;
+      } else {
+        next += Math.floor(max / 100);
+      }
+      return next > max ? max : next;
+    }
+
+    function refuelLanded() {
+      state.fuel = topup(state.fuel, MAX_FUEL);
+      state.rounds = topup(state.rounds, MAX_ROUNDS);
+      state.bombs = topup(state.bombs, MAX_BOMBS);
+    }
+
+    // refuel true is a new plane (initpln fills the tanks). A landing passes
+    // false and crawls back up via refuelLanded / topup while parked.
     function parkAtHome(refuel) {
       const pad = homePad();
       state.x = pad.x;
@@ -443,13 +471,21 @@
       }
     }
 
+    // swmove.c stallpln starts at 7*ANGLES/8 (14), not 3*ANGLES/4 (12).
+    // orient is forced upright. Recovery is the speed chase back to minSpeed
+    // (gravity at 14 and 10 is +2, so the nose is already falling).
+    function stallRock(angle) {
+      return (24 - (angle & 15) + 16) % 16;
+    }
+
     function enterStall() {
       state.stalled = true;
-      state.stallCount = 0;
+      state.stallCount = STALLCOUNT;
       state.landed = false;
       state.falling = false;
-      state.angle = 12;      // nose down (spec: 3*ANGLES/4)
-      state.ob_angle = 12;
+      state.flipping = false;
+      state.angle = 14;
+      state.ob_angle = 14;
       state.speed = 0;
       state.dx = 0;
       state.dy = 0;
@@ -532,6 +568,7 @@
       state.oxen = [];
       state.flocks = [];
       state.birds = [];
+      state.balloons = [];
       state.bombs_ = [];
       state.particles = [];
       state.bombCounter = 0;
@@ -547,6 +584,7 @@
       initTargets();
       spawnEnemies();
       initCritters();
+      initBalloons();
       parkAtHome(true);
       stopEngine();
     }
@@ -643,7 +681,7 @@
         angle: def.angle, ob_angle: def.angle,
         speed: minSpeed(), accel: MAX_THROTTLE, flaps: 0,
         fuel: MAX_FUEL, rounds: MAX_ROUNDS,
-        landed: false, stalled: false, stallCount: 0,
+        landed: false, stalled: false, stallCount: 0, flipping: false,
         falling: false, fallCount: 0,
         crashed: false, crashCount: 0,
         bailed: false, goingHome: false, dead: false,
@@ -677,19 +715,20 @@
       e.dx = 0;
       e.dy = 0;
       e.accel = 0;
-      e.fuel = MAX_FUEL;
-      e.rounds = MAX_ROUNDS;
+      // Fuel and rounds stay where they are. A fresh makeEnemy() is already
+      // full; a landing refuels through topup while it sits.
       e.angle = e.spawnX === ENEMY_DEFS[0].x ? 0 : 8;
       e.ob_angle = e.angle;
     }
 
     function enemyStall(e) {
       e.stalled = true;
-      e.stallCount = 0;
+      e.stallCount = STALLCOUNT;
       e.landed = false;
       e.falling = false;
-      e.angle = 12;
-      e.ob_angle = 12;
+      e.flipping = false;
+      e.angle = 14;
+      e.ob_angle = 14;
       e.speed = 0;
       e.dx = 0;
       e.dy = 0;
@@ -799,6 +838,8 @@
       sfx('gun');
     }
 
+    // 1984 swauto.c is only attack / cruise / gohome. There is no kamikaze
+    // state. The original notes call flying into the ground a bug, not a mode.
     function enemyThink(e) {
       if (e.fuel > 0 && e.fuel < LOW_FUEL && !e.landed) e.goingHome = true;
       if (e.goingHome) {
@@ -811,8 +852,6 @@
         return;
       }
       if (e.landed) {
-        e.fuel = MAX_FUEL;
-        e.rounds = MAX_ROUNDS;
         e.speed = 0;
         e.dx = 0;
         e.dy = 0;
@@ -873,19 +912,23 @@
         return;
       }
       if (e.stalled) {
-        e.stallCount++;
-        e.angle = 12;
-        e.ob_angle = 12;
         integrateBody(e, () => enemyStall(e));
         e.dx = 0;
         e.dy = e.speed;
-        if (e.stallCount >= STALLCOUNT && e.speed >= minSpeed()) {
+        e.stallCount--;
+        if (e.stallCount <= 0) {
+          e.flipping = !e.flipping;
+          e.angle = stallRock(e.angle);
+          e.ob_angle = e.angle;
+          e.stallCount = STALLCOUNT;
+        }
+        if (e.speed >= minSpeed()) {
           e.stalled = false;
           e.stallCount = 0;
           bodyVelocity(e);
         }
         bodyMove(e);
-        if (e.y <= 0) { enemyStall(e); return; }
+        if (enemyHitsBalloon(e)) return;
         if (e.y >= groundYAt(e.x)) enemyCrash(e, false);
         return;
       }
@@ -895,6 +938,11 @@
         e.speed = 0;
         e.dx = 0;
         e.dy = 0;
+        // Same tick as touchdown counts. Launching (landed cleared above) does not.
+        if (e.landed) {
+          e.fuel = topup(e.fuel, MAX_FUEL);
+          e.rounds = topup(e.rounds, MAX_ROUNDS);
+        }
         return;
       }
       bodyChaseAngle(e);
@@ -912,6 +960,7 @@
           return;
         }
       }
+      if (enemyHitsBalloon(e)) return;
       bodyDrainFuel(e, () => enemyFall(e));
       if (!state.crashed && !state.gameover && !state.bailed && !state.landed &&
           Math.hypot(e.x - state.x, e.y - state.y) < 12) {
@@ -950,6 +999,110 @@
         });
       }
       spawnExplosion(f.x, f.y);
+    }
+
+    // swinit.c initballoon + swmove.c moveballoon. World y is up; balloonScreen
+    // flips it. Velocity is sintab[step]*128 in 16.16 and is replaced every tick,
+    // so the steps cancel and the balloon stays over the same patch of map.
+    function makeBalloon(x) {
+      const worldY = MAP_H - 16 + Math.trunc(sintab[x & 15] / 32);
+      return { x0: x, x: x, y: worldY, lx: 0, ly: 0, alive: true };
+    }
+
+    function initBalloons() {
+      state.balloons = BALLOON_X.map(makeBalloon);
+    }
+
+    function balloonScreen(b) {
+      return { x: b.x, y: MAP_H - b.y };
+    }
+
+    function stepFixed(pos, frac, sample) {
+      const d = sample >> 16;
+      const df = sample & 0xffff;
+      const sum = (Math.imul(pos + d, 65536) + frac + df) >>> 0;
+      return { pos: sum >>> 16, frac: sum & 0xffff };
+    }
+
+    function popBalloon(b, award) {
+      if (!b || !b.alive) return false;
+      b.alive = false;
+      const s = balloonScreen(b);
+      if (award) state.score += SCORE_BALLOON;
+      spawnExplosion(s.x, s.y);
+      return true;
+    }
+
+    function stepBalloons() {
+      for (let i = 0; i < state.balloons.length; i++) {
+        const b = state.balloons[i];
+        if (!b.alive) continue;
+        const step = state.tickCount + b.x0;
+        const sdx = sintab[Math.floor(step / 7) & 15] * 128;
+        const sdy = sintab[Math.floor(step / 3) & 15] * 128;
+        const nx = stepFixed(b.x, b.lx, sdx);
+        const ny = stepFixed(b.y, b.ly, sdy);
+        b.x = nx.pos;
+        b.lx = nx.frac;
+        b.y = ny.pos;
+        b.ly = ny.frac;
+        if (b.x < 0) { b.x = 0; b.lx = 0; }
+        else if (b.x > MAP_W - 10) { b.x = MAP_W - 10; b.lx = 0; }
+        // Pistol: gamenum > 0, every 7th tick, and never upward.
+        if (state.gamenum > 0 && (state.tickCount % 7) === 0 &&
+            !state.crashed && !state.gameover && !state.bailed && !state.falling) {
+          const s = balloonScreen(b);
+          if (state.y > s.y) {
+            const dx = state.x - s.x;
+            const dy = state.y - s.y;
+            const range = targetRangePx();
+            const r2 = dx * dx + dy * dy;
+            if (r2 >= 1 && r2 < range * range) {
+              const dist = Math.hypot(dx, dy);
+              const bspeed = bulletSpeed();
+              state.ebullets.push({
+                x: s.x,
+                y: s.y + 4,
+                dx: dx / dist * bspeed,
+                dy: dy / dist * bspeed,
+                life: BUL_LIFE,
+              });
+              sfx('gun');
+            }
+          }
+        }
+      }
+    }
+
+    function playerHitsBalloon() {
+      if (state.crashed || state.bailed || state.gameover || state.landed) return false;
+      for (let i = 0; i < state.balloons.length; i++) {
+        const b = state.balloons[i];
+        if (!b.alive) continue;
+        const s = balloonScreen(b);
+        if (Math.hypot(state.x - s.x, state.y - s.y) < 12) {
+          const wasFalling = state.falling;
+          popBalloon(b, true);
+          if (!wasFalling) enterFalling();
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function enemyHitsBalloon(e) {
+      if (e.dead || e.crashed || e.landed) return false;
+      for (let i = 0; i < state.balloons.length; i++) {
+        const b = state.balloons[i];
+        if (!b.alive) continue;
+        const s = balloonScreen(b);
+        if (Math.hypot(e.x - s.x, e.y - s.y) < 12) {
+          popBalloon(b, false);
+          enemyFall(e);
+          return true;
+        }
+      }
+      return false;
     }
 
     function stepCritters() {
@@ -1009,6 +1162,15 @@
     }
 
     function projectileHitWorld(x0, y0, x1, y1) {
+      for (let i = 0; i < state.balloons.length; i++) {
+        const b = state.balloons[i];
+        if (!b.alive) continue;
+        const s = balloonScreen(b);
+        if (segmentHits(x0, y0, x1, y1, s.x, s.y, 8)) {
+          popBalloon(b, true);
+          return true;
+        }
+      }
       for (let i = 0; i < state.eplanes.length; i++) {
         const e = state.eplanes[i];
         if (e.dead || e.crashed) continue;
@@ -1151,7 +1313,7 @@
     function tryParkAutopilot() {
       const pad = homePad();
       if (Math.hypot(wrapDelta(state.x, pad.x), state.y - pad.y) <= HOME_RANGE) {
-        parkAtHome(true);
+        parkAtHome(false);
         return true;
       }
       return false;
@@ -1173,7 +1335,8 @@
       if (state.y < gy) return false;
       // Autopilot touching down inside the home approach parks instead of crashing.
       if (state.autopilot && Math.abs(wrapDelta(state.x, HOME_X)) < 48) {
-        parkAtHome(true);
+        parkAtHome(false);
+        refuelLanded();
         return true;
       }
       enterCrash();
@@ -1236,13 +1399,19 @@
       const manual = !!(keys['Comma'] || keys['Slash'] || keys['KeyX'] || keys['KeyZ']);
       if (state.autopilot && manual) state.autopilot = false;
       adjustThrottle();
-      state.stallCount++;
-      state.angle = 12;
-      state.ob_angle = 12;
+      // Hit counter expires every STALLCOUNT ticks: flip orient and reflect
+      // the nose (14 <-> 10). dx stays 0, so the plane drops while the sprite rocks.
       integrateSpeed();
       state.dx = 0;
       state.dy = state.speed;
-      if (state.stallCount >= STALLCOUNT && state.speed >= minSpeed()) {
+      state.stallCount--;
+      if (state.stallCount <= 0) {
+        state.flipping = !state.flipping;
+        state.angle = stallRock(state.angle);
+        state.ob_angle = state.angle;
+        state.stallCount = STALLCOUNT;
+      }
+      if (state.speed >= minSpeed()) {
         state.stalled = false;
         state.stallCount = 0;
         setVelocityFromAngle();
@@ -1251,6 +1420,7 @@
       if (checkTerrain()) return;
       if (checkPlaneTargets()) return;
       if (checkCritters()) return;
+      if (playerHitsBalloon()) return;
       drainFuel();
     }
 
@@ -1267,6 +1437,7 @@
         state.fallCount = 0;
       }
       moveBody();
+      playerHitsBalloon();
       checkTerrain();
     }
 
@@ -1278,8 +1449,10 @@
       moveBody();
       if (state.y >= groundYAt(state.x)) {
         state.bailed = false;
-        if (Math.abs(wrapDelta(state.x, HOME_X)) < 40) parkAtHome(true);
-        else enterCrash();
+        if (Math.abs(wrapDelta(state.x, HOME_X)) < 40) {
+          parkAtHome(false);
+          refuelLanded();
+        } else enterCrash();
       }
     }
 
@@ -1294,6 +1467,7 @@
         state.speed = 0;
         state.dx = 0;
         state.dy = 0;
+        refuelLanded();
         return;
       }
 
@@ -1305,6 +1479,8 @@
       if (state.y <= 0) { enterStall(); return; }
       if (checkTerrain()) return;
       if (checkPlaneTargets()) return;
+      if (checkCritters()) return;
+      if (playerHitsBalloon()) return;
       drainFuel();
     }
 
@@ -1569,11 +1745,16 @@
       }
     }
 
-    // Win when every enemy building is gone. Keep the score. Do not call resetGame().
+    // Win when every enemy building and every balloon is gone.
+    // Balloons decrement the faction target count in TargetDestroyed.
+    // Keep the score. Do not call resetGame().
     function checkLevelWin() {
       if (state.gameover) return;
       for (let i = 0; i < state.targets.length; i++) {
         if (state.targets[i].enemy) return;
+      }
+      for (let i = 0; i < state.balloons.length; i++) {
+        if (state.balloons[i].alive) return;
       }
       state.score += state.planes * SCORE_LEFTOVER_PLANE;
       state.gamenum += 1;
@@ -1590,6 +1771,7 @@
       initTargets();
       spawnEnemies();
       initCritters();
+      initBalloons();
       parkAtHome(true);
       state.score = keepScore;
       state.planes = keepPlanes;
@@ -1607,6 +1789,7 @@
       if (!frozen) stepPlane();
       stepEnemies();
       stepCritters();
+      stepBalloons();
       stepBullets();
       stepBombs();
       stepGroundFire();
@@ -1655,6 +1838,21 @@
         if (sx >= -4 && sx < CANVAS_W + 4) {
           ctx.fillStyle = t.type === 2 ? '#f80' : (t.enemy ? '#fff' : '#a00');
           ctx.fillRect(sx - 2, groundYAt(t.x) - 4, 5, 4);
+        }
+      }
+
+      for (const b of state.balloons) {
+        if (!b.alive) continue;
+        const s = balloonScreen(b);
+        const sx = Math.floor(s.x) - camX;
+        if (sx >= -12 && sx < CANVAS_W + 12) {
+          const sy = Math.floor(s.y);
+          ctx.fillStyle = '#fc8';
+          ctx.beginPath();
+          ctx.arc(sx, sy - 2, 5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#fff';
+          ctx.fillRect(sx - 1, sy + 3, 2, 3);
         }
       }
 
@@ -1792,6 +1990,7 @@
     initTargets();
     spawnEnemies();
     initCritters();
+    initBalloons();
     parkAtHome(true);
     globalThis.state = state;
     globalThis.keys = keys;
