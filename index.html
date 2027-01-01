@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Sopwith - Web Remake</title>
-  <!-- difficulty-tune:2027-01-01 nose-guns hits=gamenum+2 parked-ai; speed-feel:2027-01-01 tick=150ms fuel-per-px=1 shots-per-distance unchanged -->
+  <!-- difficulty-tune:2027-01-01 nose-guns hits=gamenum+2 parked-ai; speed-feel:2027-01-01 tick=150ms fuel-per-px=1 shots-per-distance unchanged; ctrl=30ms -->
   <style>
     html, body { margin: 0; height: 100%; background: #000; }
     body { display: flex; align-items: center; justify-content: center; overflow: hidden; font-family: sans-serif; }
@@ -46,13 +46,15 @@
     // ============ CORE GAME STATE ============
     const CANVAS_W = 320; // SCR_WDTH. Map and collisions stay in world pixels.
     const CANVAS_H = 200;
-    // One original move, stretched on the wall clock. Source FPS is 10 (100ms).
-    // 150ms is 1.5x that, so a pass takes longer without changing px/tick.
-    // Fuel burn is `speed` per tick and level flight moves `speed` pixels per
-    // tick, so a tank still covers 9000px. Guns and the AI still act once per
-    // tick, so shots per distance stay the phase-5 game. Only human reaction
-    // time grows. Do not scale bullet px/tick up: that would spend the extra time.
+    // World clock. Source FPS is 10 (100ms). 150ms keeps the slow pace Steven
+    // wanted: same px per move, fuel per px still 1, guns and AI once per move.
     const TICK_MS = 150;
+    // Stick clock. Input and the player's own motion run five times per world
+    // move, so a key is picked up within 30ms. Each slice is 1/5 of a move
+    // (0.2 of an angle, dx/5), so the turn rate and px/s do not go back up.
+    const CTRL_MS = 30;
+    const CTRL_PER_WORLD = TICK_MS / CTRL_MS;
+    const CTRL_STEP = CTRL_MS / TICK_MS;
     const MAP_W = 3000;
     const MAP_H = 200;
 
@@ -368,6 +370,11 @@
       bombCounter: 0,
       tickCount: 0,
       tickAcc: 0,
+      ctrlAcc: 0,
+      subPhase: 0,
+      ctrlSteps: 0,
+      thrAt: -10,
+      thrHeld: false,
       lastTick: null,
       periodHeld: false,
       bKeyHeld: false,
@@ -398,8 +405,31 @@
     }
 
     // sintab is sin*256. Original COS is sintab[angle+4]. Screen y grows downward.
-    function cosComp(angle) { return sintab[(angle + 4) & 15] / 256; }
-    function sinComp(angle) { return sintab[angle & 15] / 256; }
+    // Angle may be fractional on the player (control slices). Integers stay exact.
+    function normAngle(angle) {
+      let a = angle % 16;
+      if (a < 0) a += 16;
+      return a;
+    }
+
+    function sampleTrig(angle) {
+      const a = normAngle(angle);
+      const i = Math.floor(a);
+      const f = a - i;
+      const v0 = sintab[i & 15];
+      const v1 = sintab[(i + 1) & 15];
+      return (v0 + (v1 - v0) * f) / 256;
+    }
+
+    function cosComp(angle) { return sampleTrig(angle + 4); }
+    function sinComp(angle) { return sampleTrig(angle); }
+
+    function gravityAt(angle) {
+      const a = normAngle(angle);
+      const i = Math.floor(a) & 15;
+      const f = a - Math.floor(a);
+      return gravity[i] + (gravity[(i + 1) & 15] - gravity[i]) * f;
+    }
 
     function setVelocityFromAngle() {
       const c = cosComp(state.angle);
@@ -648,7 +678,7 @@
       if (!b.stalled && b.speed < minSpeed()) {
         b.speed -= 1;
       } else {
-        const limit = minSpeed() + b.accel + gravity[b.angle & 15];
+        const limit = minSpeed() + b.accel + gravityAt(b.angle);
         if (b.speed < limit) b.speed += 1;
         else if (b.speed > limit) b.speed -= 1;
       }
@@ -1336,18 +1366,30 @@
     function adjustThrottle() {
       if (state.autopilot) {
         state.accel = MAX_THROTTLE;
+        state.thrHeld = false;
         return;
       }
-      if (keys['KeyX']) state.accel = Math.min(MAX_THROTTLE, state.accel + 1);
-      else if (keys['KeyZ']) state.accel = Math.max(0, state.accel - 1);
+      const want = keys['KeyX'] ? 1 : keys['KeyZ'] ? -1 : 0;
+      if (!want) {
+        state.thrHeld = false;
+        return;
+      }
+      // One notch per world move, but the first notch lands on this slice
+      // instead of waiting out the rest of the 150ms.
+      if (state.thrHeld && state.ctrlSteps - state.thrAt < CTRL_PER_WORLD) return;
+      state.thrHeld = true;
+      state.thrAt = state.ctrlSteps;
+      if (want > 0) state.accel = Math.min(MAX_THROTTLE, state.accel + 1);
+      else state.accel = Math.max(0, state.accel - 1);
     }
 
+    // Autopilot only. Manual flight adds CTRL_STEP directly in readFlightInput.
     function chaseAngle() {
-      if (state.angle === state.ob_angle) return;
-      const diff = (state.ob_angle - state.angle + 16) % 16;
+      let diff = normAngle(state.ob_angle - state.angle);
       if (diff === 0) return;
-      if (diff <= 8) state.angle = (state.angle + 1) % 16;
-      else state.angle = (state.angle + 15) % 16;
+      if (diff > 8) diff -= 16;
+      if (Math.abs(diff) <= CTRL_STEP) state.angle = normAngle(state.ob_angle);
+      else state.angle = normAngle(state.angle + Math.sign(diff) * CTRL_STEP);
     }
 
     function steerAutopilot() {
@@ -1377,14 +1419,18 @@
       return false;
     }
 
-    function moveBody() {
+    function moveBodyFrac(frac) {
       if (!Number.isFinite(state.dx)) state.dx = 0;
       if (!Number.isFinite(state.dy)) state.dy = 0;
-      state.x = wrapX(state.x + state.dx);
-      state.y += state.dy;
+      state.x = wrapX(state.x + state.dx * frac);
+      state.y += state.dy * frac;
       if (!Number.isFinite(state.y)) state.y = homePad().y;
       if (state.y < 0) state.y = 0;
       else if (state.y > MAP_H - 1) state.y = MAP_H - 1;
+    }
+
+    function moveBody() {
+      moveBodyFrac(1);
     }
 
     function checkTerrain() {
@@ -1441,7 +1487,12 @@
         if (keys['Comma']) state.flaps = state.flipping ? -1 : 1;
         else if (keys['Slash']) state.flaps = state.flipping ? 1 : -1;
         else state.flaps = 0;
-        if (state.flaps) state.ob_angle = (state.ob_angle + state.flaps + 16) % 16;
+        // 0.2 of a facing per slice, five slices per world move: same turn
+        // rate as one facing per 150ms, but the nose starts within 30ms.
+        if (state.flaps) {
+          state.angle = normAngle(state.angle + state.flaps * CTRL_STEP);
+          state.ob_angle = state.angle;
+        }
       }
 
       // Throttle or elevator leaves the runway at min speed. Decel alone does not.
@@ -1452,13 +1503,34 @@
       }
     }
 
-    function stepStall() {
+    function checkPlayerRam() {
+      if (state.landed || state.crashed || state.bailed || state.gameover || state.falling) return false;
+      for (let i = 0; i < state.eplanes.length; i++) {
+        const e = state.eplanes[i];
+        if (e.dead || e.crashed) continue;
+        if (Math.hypot(e.x - state.x, e.y - state.y) < 12) {
+          enemyCrash(e, true);
+          enterFalling();
+          return true;
+        }
+      }
+      for (let i = state.ebullets.length - 1; i >= 0; i--) {
+        const b = state.ebullets[i];
+        if (Math.hypot(b.x - state.x, b.y - state.y) < 8) {
+          state.ebullets.splice(i, 1);
+          enterFalling();
+          return true;
+        }
+      }
+      return false;
+    }
+
+    // Once per world move. Counters, speed chase, fuel. No position change.
+    function stallRules() {
       if (state.hEdge) state.autopilot = true;
       const manual = !!(keys['Comma'] || keys['Slash'] || keys['KeyX'] || keys['KeyZ']);
       if (state.autopilot && manual) state.autopilot = false;
-      adjustThrottle();
-      // Hit counter expires every STALLCOUNT ticks: flip orient and reflect
-      // the nose (14 <-> 10). dx stays 0, so the plane drops while the sprite rocks.
+      // Hit counter expires every STALLCOUNT world moves: flip and rock 14 <-> 10.
       integrateSpeed();
       state.dx = 0;
       state.dy = state.speed;
@@ -1474,18 +1546,11 @@
         state.stallCount = 0;
         setVelocityFromAngle();
       }
-      moveBody();
-      if (checkTerrain()) return;
-      if (checkPlaneTargets()) return;
-      if (checkCritters()) return;
-      if (playerHitsBalloon()) return;
       drainFuel();
     }
 
-    function stepFall() {
-      // Source FALLING: hitcount starts at FALLCOUNT and drops by 2 each tick,
-      // then dx eases toward 0 and dy steps down (here: screen-down +1). The
-      // plane falls until it hits the ground — it does not explode in mid-air.
+    function fallRules() {
+      // Source FALLING: every FALLCOUNT/2 moves, dx eases toward 0 and dy steps.
       state.fallCount++;
       if (state.fallCount >= FALLCOUNT / 2) {
         if (state.dx > 1) state.dx -= 1;
@@ -1494,55 +1559,100 @@
         if (state.dy < 10) state.dy += 1;
         state.fallCount = 0;
       }
-      moveBody();
-      playerHitsBalloon();
-      checkTerrain();
     }
 
-    function stepBail() {
-      // Drift is a unit of the old heading. speed 0 must not produce NaN.
+    function setBailVelocity() {
       const drift = (state.speed && Number.isFinite(state.dx)) ? state.dx / state.speed : 0;
       state.dx = Number.isFinite(drift) ? drift : 0;
       state.dy = 1;
-      moveBody();
-      if (state.y >= groundYAt(state.x)) {
-        state.bailed = false;
-        if (Math.abs(wrapDelta(state.x, HOME_X)) < 40) {
-          parkAtHome(false);
-          refuelLanded();
-        } else enterCrash();
-      }
     }
 
-    function stepPlane() {
-      if (state.crashed || state.gameover) return;
-      if (state.bailed) { stepBail(); return; }
-      if (state.falling) { stepFall(); return; }
-      if (state.stalled) { stepStall(); return; }
+    function landBail() {
+      if (state.y < groundYAt(state.x)) return false;
+      state.bailed = false;
+      if (Math.abs(wrapDelta(state.x, HOME_X)) < 40) {
+        parkAtHome(false);
+        refuelLanded();
+      } else enterCrash();
+      return true;
+    }
 
+    function beginWorldTick() {
+      if (state.paused || state.gameover) return;
+      state.tickCount++;
+      if (state.title && !state.testing) return;
+      if (state.bannerTicks > 0) state.bannerTicks--;
+      if (state.crashed) return;
+      if (state.landed) {
+        refuelLanded();
+        return;
+      }
+      if (state.bailed) {
+        setBailVelocity();
+        return;
+      }
+      if (state.falling) {
+        fallRules();
+        return;
+      }
+      if (state.stalled) {
+        stallRules();
+        return;
+      }
+      integrateSpeed();
+      if (state.stalled) return;
+      drainFuel();
+    }
+
+    function collidePlayer() {
+      if (state.y <= 0) { enterStall(); return true; }
+      if (checkTerrain()) return true;
+      if (checkPlaneTargets()) return true;
+      if (checkCritters()) return true;
+      if (playerHitsBalloon()) return true;
+      if (checkPlayerRam()) return true;
+      return false;
+    }
+
+    // One fifth of a world move. Input is read here so the stick is not
+    // waiting on the 150ms clock. Displacement is dx/5, so px/s is unchanged.
+    function stepControl() {
+      if (state.paused || state.gameover) return;
+      if (state.title && !state.testing) return;
+      if (state.crashed) return;
+      state.ctrlSteps++;
+      pollControlEdges();
+      if (state.bailed) {
+        moveBodyFrac(CTRL_STEP);
+        landBail();
+        return;
+      }
+      if (state.falling) {
+        moveBodyFrac(CTRL_STEP);
+        playerHitsBalloon();
+        checkTerrain();
+        return;
+      }
+      if (state.stalled) {
+        adjustThrottle();
+        moveBodyFrac(CTRL_STEP);
+        collidePlayer();
+        return;
+      }
       readFlightInput();
       if (state.landed) {
         state.speed = 0;
         state.dx = 0;
         state.dy = 0;
-        refuelLanded();
         return;
       }
-
-      chaseAngle();
-      integrateSpeed();
-      if (state.stalled) return;
+      if (state.autopilot) chaseAngle();
       setVelocityFromAngle();
-      moveBody();
-      if (state.y <= 0) { enterStall(); return; }
-      if (checkTerrain()) return;
-      if (checkPlaneTargets()) return;
-      if (checkCritters()) return;
-      if (playerHitsBalloon()) return;
-      drainFuel();
+      moveBodyFrac(CTRL_STEP);
+      collidePlayer();
     }
 
-    function pollEdges() {
+    function pollControlEdges() {
       const canFlip = !state.crashed && !state.landed && !state.falling &&
                       !state.bailed && !state.stalled && !state.gameover;
       if (canFlip && keys['Period'] && !state.periodHeld) state.flipping = !state.flipping;
@@ -1550,17 +1660,20 @@
 
       state.hEdge = !!(keys['KeyH'] && !state.hKeyHeld);
       state.hKeyHeld = !!keys['KeyH'];
-      state.bEdge = !!(keys['KeyB'] && !state.bKeyHeld);
-      state.bKeyHeld = !!keys['KeyB'];
 
-      // Escape starts the existing bail drift. The key edge was missing; stepBail was not.
       if (keys['Escape'] && !state.escHeld && !state.landed && !state.crashed &&
           !state.gameover && !state.bailed && !state.falling) {
         state.bailed = true;
         state.autopilot = false;
         state.stalled = false;
+        setBailVelocity();
       }
       state.escHeld = !!keys['Escape'];
+    }
+
+    function pollEdges() {
+      state.bEdge = !!(keys['KeyB'] && !state.bKeyHeld);
+      state.bKeyHeld = !!keys['KeyB'];
 
       const canFire = !state.crashed && !state.falling && !state.bailed && !state.gameover;
       // Nose spawn. initshot(NULL): speed is plane speed + BULSPEED, along the nose.
@@ -1851,15 +1964,12 @@
       state.bannerTicks = 40;
     }
 
-    function simTick() {
+    function finishWorldTick() {
       if (state.paused || state.gameover) return;
-      state.tickCount++;
-      // Title holds the human game only. Tests set state.testing and keep ticking.
       if (state.title && !state.testing) return;
-      if (state.bannerTicks > 0) state.bannerTicks--;
+      // Gun and bomb stay on the world clock: once per move, same shots per distance.
       pollEdges();
-      const frozen = stepCrash();
-      if (!frozen) stepPlane();
+      stepCrash();
       stepEnemies();
       stepCritters();
       stepBalloons();
@@ -1870,6 +1980,16 @@
       stepParticles();
       checkLevelWin();
       stepEngine();
+    }
+
+    // One world move: the slow rules once, then five control slices that add up
+    // to the same pixels and the same facing change. Tests call this directly.
+    function simTick() {
+      if (state.paused || state.gameover) return;
+      beginWorldTick();
+      if (state.title && !state.testing) return;
+      for (let i = 0; i < CTRL_PER_WORLD; i++) stepControl();
+      finishWorldTick();
     }
 
     function pollMeta() {
@@ -2165,32 +2285,40 @@
       document.getElementById('msg').textContent = msg;
     }
 
-    // Paint at display rate. Logic stays on TICK_MS. Between ticks, glide
-    // along this tick's dx/dy so a 150ms step is not a slideshow. The 16
-    // poses stay on the tick: in-between angles were not in the CGA set.
-    // Tests draw the sim position (blend 0) so canvas checks stay exact.
-    function motionBlend() {
-      if (state.testing || state.paused || state.gameover) return 0;
-      const a = state.tickAcc / TICK_MS;
-      if (!(a > 0)) return 0;
-      return a > 1 ? 1 : a;
-    }
-
-    function shownX(x, dx, wrap) {
-      const t = motionBlend();
-      if (!t || !dx) return x;
-      let n = x + dx * t;
+    // Paint at display rate. The world glides across the 150ms move. The
+    // player glides only across the current 30ms slice, because the sim
+    // position already stepped on the earlier slices. Tests draw the sim cell.
+    function extrapolateX(x, dx, blend, wrap) {
+      if (!blend || !dx) return x;
+      let n = x + dx * blend;
       if (!wrap) return n;
       n %= MAP_W;
       if (n < 0) n += MAP_W;
       return n;
     }
 
-    function shownY(y, dy) {
-      const t = motionBlend();
-      if (!t || !dy) return y;
-      return y + dy * t;
+    function extrapolateY(y, dy, blend) {
+      if (!blend || !dy) return y;
+      return y + dy * blend;
     }
+
+    function worldBlend() {
+      if (state.testing || state.paused || state.gameover) return 0;
+      const ms = state.subPhase * CTRL_MS + state.ctrlAcc;
+      const a = ms / TICK_MS;
+      if (!(a > 0)) return 0;
+      return a > 1 ? 1 : a;
+    }
+
+    function playerBlend() {
+      if (state.testing || state.paused || state.gameover) return 0;
+      const a = state.ctrlAcc / TICK_MS;
+      if (!(a > 0)) return 0;
+      return a > CTRL_STEP ? CTRL_STEP : a;
+    }
+
+    function shownX(x, dx, wrap) { return extrapolateX(x, dx, worldBlend(), wrap); }
+    function shownY(y, dy) { return extrapolateY(y, dy, worldBlend()); }
 
     function render() {
       ctx.imageSmoothingEnabled = false;
@@ -2202,8 +2330,9 @@
       ctx.fillStyle = '#000';
       ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
 
-      const playerX = shownX(state.x, state.dx, true);
-      const playerY = shownY(state.y, state.dy);
+      const pBlend = playerBlend();
+      const playerX = extrapolateX(state.x, state.dx, pBlend, true);
+      const playerY = extrapolateY(state.y, state.dy, pBlend);
       let camX = Math.floor(playerX) - (CANVAS_W / 2);
       if (camX < 0) camX = 0;
       if (camX > MAP_W - CANVAS_W) camX = MAP_W - CANVAS_W;
@@ -2297,13 +2426,22 @@
         const prev = state.lastTick;
         state.lastTick = timestamp;
         const dt = prev == null ? 0 : timestamp - prev;
-        state.tickAcc += dt;
-        if (state.tickAcc >= TICK_MS) {
-          simTick();
-          // One tick this frame. Cap the leftover so a long pause can't
-          // leave the accumulator high enough to run every frame forever.
-          state.tickAcc = Math.min(state.tickAcc - TICK_MS, TICK_MS);
+        state.ctrlAcc += dt;
+        state.tickAcc = state.ctrlAcc;
+        // At most one world move per frame, so a hitch cannot fast-forward.
+        let guard = CTRL_PER_WORLD;
+        while (guard-- > 0 && state.ctrlAcc >= CTRL_MS) {
+          state.ctrlAcc -= CTRL_MS;
+          if (state.subPhase === 0) beginWorldTick();
+          stepControl();
+          state.subPhase++;
+          if (state.subPhase >= CTRL_PER_WORLD) {
+            state.subPhase = 0;
+            finishWorldTick();
+          }
         }
+        state.ctrlAcc = Math.min(state.ctrlAcc, CTRL_MS);
+        state.tickAcc = state.ctrlAcc;
       } else {
         state.lastTick = timestamp;
       }
@@ -2333,6 +2471,7 @@
     globalThis.state = state;
     globalThis.keys = keys;
     globalThis.TICK_MS = TICK_MS;
+    globalThis.CTRL_MS = CTRL_MS;
     requestAnimationFrame(gameLoop);
   </script>
 </body>

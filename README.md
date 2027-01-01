@@ -4,11 +4,11 @@ A web-based remake of the classic 1984/1985 Sopwith biplane game. One self-conta
 
 ## Status
 
-**Chunks 1–4 complete, phase-3 fidelity, phase-4 CGA look, phase-5 difficulty tune (2027-01-01), slower-feel tick (150ms).** A title card waits for a key. You then start parked on the home runway (x=1270). Throttle or elevator takes off. Destroy every enemy building and every observation balloon to advance. The level counter never ends; planes get faster and buildings take one more bullet hit each level.
+**Chunks 1–4 complete, phase-3 fidelity, phase-4 CGA look, phase-5 difficulty tune (2027-01-01), slower world tick (150ms) with a 30ms stick.** A title card waits for a key. You then start parked on the home runway (x=1270). Throttle or elevator takes off. Destroy every enemy building and every observation balloon to advance. The level counter never ends; planes get faster and buildings take one more bullet hit each level.
 
 ## Features
 
-- 16-angle flight. Speed chases min + throttle + gravity every 4th tick. Full throttle holds a vertical climb. Each move is 150ms of real time (the source clock is 100ms) so there is longer to react. Pixels per move are unchanged. The picture is redrawn every display frame and glides between moves; the 16 poses still change on the tick.
+- 16-angle flight. Speed chases min + throttle + gravity every 4th world move. Full throttle holds a vertical climb. The world (enemies, shots, fuel) steps every 150ms. The stick is read every 30ms and the nose turns a fifth of a facing each time, so five slices still equal one facing per world move. Pixels per move are unchanged. The picture redraws every display frame.
 - Parked runway (speed 0, no fuel burn). H flies home and parks. Fuel, rounds, and bombs crawl back (`max/100` per tick, bombs +1 every 20th tick). A new plane still starts full.
 - Guns (200), bombs (5), fuel (9000). A bullet's speed is the plane's speed plus `10 + level` (original `initshot`). Out of fuel falls. Five crashes ends the game. Enter restarts.
 - A stall starts at angle 14 and rocks 14 ↔ 10, flipping orientation every 6 ticks, until speed is back to minimum. Bail-out (Escape) drifts down; near home it parks instead of costing a plane.
