@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Sopwith - Web Remake</title>
+  <!-- difficulty-tune:2027-01-02 enemy-respawn: min 15s cooldown per slot (ENEMY_RESPAWN_TICKS=100, was ~1.5s); ai-dumbdown: NEAR_DIST 150->120, CLOSE_LEAD 32->40, AI_TRACK_MISS=0.2 -->
   <!-- difficulty-tune:2027-01-01 nose-guns hits=gamenum+2 parked-ai; speed-feel:2027-01-01 tick=150ms fuel-per-px=1 shots-per-distance unchanged; ctrl=30ms -->
   <style>
     html, body { margin: 0; height: 100%; background: #000; }
@@ -636,8 +637,16 @@
       stopEngine();
     }
 
-    const NEAR_DIST = 150;
-    const CLOSE_LEAD = 32;
+    // 2027-01-02 dumb-down (~20%): smaller attack-trigger radius, wider
+    // lead-prediction error, and 20% of turn decisions deliberately do not
+    // take the best flap. Still a real threat, just fairer.
+    const NEAR_DIST = 120;      // was 150 (-20% attack commitment)
+    const CLOSE_LEAD = 40;      // was 32 (+25% lead-prediction error)
+    const AI_TRACK_MISS = 0.2;  // chance per steer to pick a non-best safe flap
+    // Minimum per-slot cooldown after a kill: crash animation (MAX_CRCOUNT
+    // ticks) plus this many parked ticks before the fresh plane may take off
+    // again. 100 ticks * 150ms = 15s minimum, vs ~1.5s before.
+    const ENEMY_RESPAWN_TICKS = 100;
     const AI_HOME = 16;
     const LOW_FUEL = 1800;
     const FLOCK_L = 370;
@@ -732,6 +741,7 @@
         falling: false, fallCount: 0,
         crashed: false, crashCount: 0,
         bailed: false, goingHome: false, dead: false,
+        respawnWait: 0,
         spawnX: def.x,
         territoryL: def.territoryL,
         territoryR: def.territoryR,
@@ -830,6 +840,7 @@
       let best = 0;
       let bestR = Infinity;
       let safe = false;
+      const okFlaps = [];
       const spd = Math.max(e.speed || 0, minSpeed());
       for (const fl of choices) {
         const ang = (e.angle + fl + 16) % 16;
@@ -837,7 +848,14 @@
         const nx = e.x + spd * cosComp(ang);
         const ny = e.y - spd * sinComp(ang);
         const r = (nx - ax) * (nx - ax) + (ny - ay) * (ny - ay);
+        okFlaps.push(fl);
         if (r < bestR) { bestR = r; best = fl; safe = true; }
+      }
+      // Looser tracking: AI_TRACK_MISS of the time, steer to a random safe
+      // flap that is not the best one instead of always the best.
+      if (safe && Math.random() < AI_TRACK_MISS) {
+        const alt = okFlaps.filter(f => f !== best);
+        if (alt.length) best = alt[(Math.random() * alt.length) | 0];
       }
       if (!safe) {
         let bestUp = -Infinity;
@@ -941,6 +959,7 @@
         e.speed = 0;
         e.dx = 0;
         e.dy = 0;
+        if (e.respawnWait > 0) { e.respawnWait--; return; }
         if (wantsAttack(e)) {
           e.landed = false;
           e.goingHome = false;
@@ -980,6 +999,8 @@
             territoryR: e.territoryR,
           });
           Object.assign(e, fresh);
+          // Per-slot minimum cooldown before this plane may hunt again.
+          e.respawnWait = ENEMY_RESPAWN_TICKS;
           parkEnemy(e);
         }
         return;
